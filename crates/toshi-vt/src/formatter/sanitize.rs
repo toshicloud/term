@@ -289,10 +289,10 @@ struct Themes<'a> {
 }
 
 impl<'a> Themes<'a> {
-    fn new(doc: &FormatDoc<'a>, opts: &PlainFormatOptions) -> Self {
-        let doc_pal = doc
-            .overrides
-            .map_or_else(Palette::default, |o| o.palette(Palette::default()));
+    /// `base` is the terminal's configured palette; application overrides
+    /// (OSC 4/10/11) layer over it. An explicit `opts.palette` wins.
+    fn new(doc: &FormatDoc<'a>, base: &Palette, opts: &PlainFormatOptions) -> Self {
+        let doc_pal = doc.overrides.map_or(*base, |o| o.palette(*base));
         let configured =
             opts.palette.is_some() || opts.default_fg.is_some() || opts.default_bg.is_some();
         if configured {
@@ -464,9 +464,9 @@ pub fn format_plain_sanitized(
             let (cols, rows) = sb.dimensions();
             let mut frame = FrameSnapshot::empty(cols, rows);
             sb.snapshot_viewport(&mut frame);
-            sanitize_doc(&doc_from_frame(&frame), opts)
+            sanitize_doc(&doc_from_frame(&frame), sb.palette(), opts)
         }
-        FormatScope::All => sanitize_doc(&doc_from_all(sb), opts),
+        FormatScope::All => sanitize_doc(&doc_from_all(sb), sb.palette(), opts),
     }
 }
 
@@ -536,8 +536,12 @@ fn sanitize_cell(
     OutCell { text, blank }
 }
 
-fn sanitize_doc(doc: &FormatDoc<'_>, opts: &PlainFormatOptions) -> (String, SanitizationReport) {
-    let themes = Themes::new(doc, opts);
+fn sanitize_doc(
+    doc: &FormatDoc<'_>,
+    base: &Palette,
+    opts: &PlainFormatOptions,
+) -> (String, SanitizationReport) {
+    let themes = Themes::new(doc, base, opts);
     let mut report = SanitizationReport::default();
     let mut rows: Vec<(Vec<OutCell>, bool)> = Vec::with_capacity(doc.rows.len());
     for row in &doc.rows {

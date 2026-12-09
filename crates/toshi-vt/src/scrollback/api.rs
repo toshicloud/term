@@ -11,6 +11,10 @@ impl Scrollback {
     pub fn set_palette(&mut self, palette: crate::Palette) {
         self.base_palette = palette;
     }
+    /// Returns the terminal's configured base palette.
+    pub fn palette(&self) -> &crate::Palette {
+        &self.base_palette
+    }
     /// Sets the clipboard access policy.
     pub fn set_clipboard_policy(&mut self, policy: crate::ClipboardPolicy) {
         self.clipboard_policy = policy;

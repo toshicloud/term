@@ -457,6 +457,91 @@ fn sanitize_configured_dark_and_light_themes() {
 }
 
 #[test]
+fn sanitize_uses_scrollback_palette_without_explicit_options() {
+    let def = Palette::default();
+    let input: &[u8] = b"a \x1b[31mxyz\x1b[0m b";
+
+    // Harmless twin: stock palette keeps ANSI red readable.
+    let sb = term(30, 1, input);
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "a xyz b");
+    assert!(!report.had_stealth_content());
+
+    // Custom palette maps ANSI 1 onto the default background.
+    let mut sb = term(30, 1, input);
+    let mut pal = def;
+    pal.ansi[1] = def.bg;
+    sb.set_palette(pal);
+    assert_eq!(sb.palette().ansi[1], def.bg);
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("a {} b", gap(3)));
+    assert_eq!(report.low_contrast_cells_stripped, 3);
+
+    // Same through the All scope.
+    let (text, _) = format_plain_sanitized(&sb, FormatScope::All, &PlainFormatOptions::new());
+    assert_eq!(text, format!("a {} b", gap(3)));
+
+    // Custom palette whose default fg equals its bg hides default-colored text.
+    let mut sb = term(30, 1, b"a secret b");
+    let mut pal = def;
+    pal.fg = pal.bg;
+    sb.set_palette(pal);
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "");
+    assert_eq!(report.low_contrast_cells_stripped, 8);
+
+    // An explicit caller palette still takes precedence.
+    let (text, report) = sanitized_with(&sb, &PlainFormatOptions::new().with_palette(def));
+    assert_eq!(text, "a secret b");
+    assert!(!report.had_stealth_content());
+}
+
+#[test]
+fn sanitize_catches_osc_palette_concealment_automatically() {
+    let bg = Palette::default().bg;
+    // OSC 4 remaps ANSI 1 to the default background.
+    let osc4 = format!(
+        "\x1b]4;1;rgb:{:02x}/{:02x}/{:02x}\x07a \x1b[31mxyz\x1b[0m b",
+        bg.r(),
+        bg.g(),
+        bg.b()
+    );
+    let sb = term(30, 1, osc4.as_bytes());
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("a {} b", gap(3)));
+    assert_eq!(report.low_contrast_cells_stripped, 3);
+
+    // OSC 4 over a custom base palette (override wins over the base).
+    let mut sb = term(30, 1, b"\x1b]4;1;rgb:00/00/00\x07a \x1b[31mxyz\x1b[0m b");
+    let pal = Palette {
+        bg: Rgb::BLACK,
+        ..Palette::default()
+    };
+    sb.set_palette(pal);
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("a {} b", gap(3)));
+    assert_eq!(report.low_contrast_cells_stripped, 3);
+
+    // OSC 10/11 set fg == bg, so default-colored text is invisible.
+    let sb = term(30, 1, b"\x1b]10;#336699\x07\x1b]11;#336699\x07a secret b");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "");
+    assert_eq!(report.low_contrast_cells_stripped, 8);
+
+    // OSC 10/11 layer over a custom base palette whose fg/bg are readable.
+    let mut sb = term(30, 1, b"\x1b]11;#ffffff\x07a secret b");
+    let pal = Palette {
+        fg: Rgb::WHITE,
+        bg: Rgb::BLACK,
+        ..Palette::default()
+    };
+    sb.set_palette(pal);
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "");
+    assert_eq!(report.low_contrast_cells_stripped, 8);
+}
+
+#[test]
 fn sanitize_bidi_trojan_source() {
     let sb = term(
         40,
