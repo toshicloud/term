@@ -22,6 +22,8 @@ const XTGETTCAP: &[(&str, Option<&str>)] = &[
     ("kitty", None),
 ];
 
+const MAX_XTGETTCAP_HEX_LEN: usize = 64;
+
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -168,9 +170,13 @@ impl Scrollback {
 
     fn xtgettcap(&mut self, names: &[u8]) {
         for raw in names.split(|b| *b == b';') {
-            // A name with control or non-ASCII bytes is dropped outright so it
-            // can never be echoed into a PTY reply.
-            if raw.is_empty() || !raw.iter().all(|b| (0x21..=0x7E).contains(b)) {
+            // Strict ASCII hex only, at most 64 bytes: anything else is
+            // dropped outright so it can never be echoed into a PTY reply.
+            if raw.is_empty()
+                || raw.len() > MAX_XTGETTCAP_HEX_LEN
+                || !raw.len().is_multiple_of(2)
+                || !raw.iter().all(|b| b.is_ascii_hexdigit())
+            {
                 continue;
             }
             let shown = String::from_utf8_lossy(raw);
@@ -189,5 +195,48 @@ impl Scrollback {
             };
             self.replies.push(reply.into_bytes());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replies_for(names: &[u8]) -> Vec<Vec<u8>> {
+        let mut g = Scrollback::new(10, 3, 20);
+        g.xtgettcap(names);
+        g.take_replies()
+    }
+
+    #[test]
+    fn xtgettcap_drops_non_hex_tokens() {
+        assert!(replies_for(b"5x;ZZ;544g").is_empty());
+    }
+
+    #[test]
+    fn xtgettcap_drops_odd_length_hex_tokens() {
+        assert!(replies_for(b"544;5").is_empty());
+    }
+
+    #[test]
+    fn xtgettcap_drops_hex_token_over_cap() {
+        let token = "41".repeat(33);
+        assert_eq!(token.len(), 66);
+        assert!(replies_for(token.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn xtgettcap_64_byte_unknown_hex_token_replies_zero() {
+        let token = "41".repeat(32);
+        assert_eq!(token.len(), MAX_XTGETTCAP_HEX_LEN);
+        let replies = replies_for(token.as_bytes());
+        assert_eq!(replies, [format!("\x1bP0+r{token}\x1b\\").into_bytes()]);
+    }
+
+    #[test]
+    fn xtgettcap_valid_known_hex_token_replies_one() {
+        let replies = replies_for(b"544e");
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].starts_with(b"\x1bP1+r544e="));
     }
 }

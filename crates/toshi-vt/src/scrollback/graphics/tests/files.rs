@@ -48,13 +48,17 @@ fn file_transmission_reads_only_bounded_regular_files_when_enabled() {
     assert!(file_apc(&mut graphics, 'f', 514, &missing).contains("EBADF"));
 
     // Compressed file contents go through the same zlib path.
-    let packed = temp_file("regular.rgb.z", &zlib(&raw));
-    let payload = format!(
-        "Ga=t,t=f,o=z,f=24,s=4,v=2,i=515;{}",
-        STANDARD.encode(packed.to_string_lossy().as_bytes())
-    );
-    let (reply, _) = graphics.handle_apc(payload.as_bytes(), 0, 0, false);
-    assert_eq!(reply, [ok_reply(515, 0)]);
+    #[cfg(feature = "graphics")]
+    {
+        let packed = temp_file("regular.rgb.z", &zlib(&raw));
+        let payload = format!(
+            "Ga=t,t=f,o=z,f=24,s=4,v=2,i=515;{}",
+            STANDARD.encode(packed.to_string_lossy().as_bytes())
+        );
+        let (reply, _) = graphics.handle_apc(payload.as_bytes(), 0, 0, false);
+        assert_eq!(reply, [ok_reply(515, 0)]);
+        let _ = std::fs::remove_file(&packed);
+    }
 
     graphics.set_policy(GraphicsPolicy {
         allow_file_transmission: true,
@@ -63,7 +67,6 @@ fn file_transmission_reads_only_bounded_regular_files_when_enabled() {
     });
     assert!(file_apc(&mut graphics, 'f', 516, &shown).contains("ENOSPC"));
     let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(&packed);
 }
 
 #[cfg(unix)]

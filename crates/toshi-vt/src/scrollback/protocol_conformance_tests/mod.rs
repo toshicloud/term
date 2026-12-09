@@ -290,8 +290,9 @@ fn xtgettcap_declines_unknown_and_malformed_names() {
         query(&mut sb, format!("\x1bP+q{}\x1b\\", hex("nope")).as_bytes()),
         format!("\x1bP0+r{}\x1b\\", hex("nope"))
     );
-    assert_eq!(query(&mut sb, b"\x1bP+qzz\x1b\\"), "\x1bP0+rzz\x1b\\");
-    assert_eq!(query(&mut sb, b"\x1bP+q544\x1b\\"), "\x1bP0+r544\x1b\\");
+    // Non-hex and odd-length tokens are dropped rather than echoed into replies.
+    feed(&mut sb, b"\x1bP+qzz\x1b\\\x1bP+q544\x1b\\");
+    assert!(replies(&mut sb).is_empty());
     // Empty payload and empty segments produce nothing.
     feed(&mut sb, b"\x1bP+q\x1b\\\x1bP+q;;\x1b\\");
     assert!(replies(&mut sb).is_empty());
