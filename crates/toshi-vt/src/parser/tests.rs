@@ -685,7 +685,7 @@ fn utf8_interior_9c_does_not_terminate_strings() {
         .to_vec();
     let want = "2;Build ✓ ✨ \u{1C000} \u{10700}".as_bytes().to_vec();
     let r = feed(&osc);
-    assert_eq!(r.osc, [want.clone()]);
+    assert_eq!(r.osc, std::slice::from_ref(&want));
     assert_eq!(r.printed(), "Z");
     // Byte-by-byte covers a split before and after every 0x9C.
     let mut p = VtParser::new();
