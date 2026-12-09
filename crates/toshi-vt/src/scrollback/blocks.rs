@@ -34,6 +34,7 @@ fn truncate_utf8(s: &mut String, cap: usize) {
     if s.len() > cap {
         let end = s.floor_char_boundary(cap);
         s.truncate(end);
+        s.shrink_to_fit();
     }
 }
 
@@ -190,6 +191,12 @@ impl Scrollback {
                         truncate_utf8(&mut output, MAX_BLOCK_OUTPUT_BYTES);
                         let command_end = open.command_end.unwrap_or(end);
                         let output_start = open.output_start.unwrap_or(end);
+                        let mut cwd = if self.cwd.is_empty() {
+                            open.cwd
+                        } else {
+                            self.cwd.clone()
+                        };
+                        truncate_utf8(&mut cwd, MAX_BLOCK_COMMAND_BYTES);
                         self.blocks.push(CommandBlock {
                             id: self.next_block_id,
                             prompt_rows: (open.prompt_start.row, open.prompt_end.row),
@@ -203,11 +210,7 @@ impl Scrollback {
                             output_end: end,
                             command: open.command,
                             output,
-                            cwd: if self.cwd.is_empty() {
-                                open.cwd
-                            } else {
-                                self.cwd.clone()
-                            },
+                            cwd,
                             exit,
                             started: open.started,
                             finished: Some(web_time::Instant::now()),

@@ -1,4 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(feature = "graphics", not(target_arch = "wasm32")))]
 use std::io::Read;
 
 /// Inflate a zlib payload, reading at most `cap + 1` bytes so a
