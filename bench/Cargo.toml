@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "toshi-bench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+description = "Standalone toshi-vt benchmark harness (excluded from the main workspace)"
+
+[dependencies]
+toshi-vt = { path = "../crates/toshi-vt" }
+
+[profile.release]
+debug = false
