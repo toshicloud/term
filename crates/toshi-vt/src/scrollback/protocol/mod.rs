@@ -1,10 +1,6 @@
 use std::sync::Arc;
 
 use crate::{ColorOverrides, ProgressState, Rgb, TerminalEffect};
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
-};
 
 use crate::scrollback::Scrollback;
 
@@ -63,9 +59,7 @@ impl Scrollback {
                     }
                 } else if self.clipboard_policy.write
                     && value.len() <= CLIPBOARD_LIMIT * 4 / 3 + 4
-                    && let Ok(bytes) = STANDARD
-                        .decode(value)
-                        .or_else(|_| STANDARD_NO_PAD.decode(value))
+                    && let Ok(bytes) = crate::base64_rfc4648::decode(value.as_bytes())
                     && let Ok(text) = String::from_utf8(bytes)
                 {
                     self.effects.push(TerminalEffect::ClipboardWrite {
@@ -197,7 +191,7 @@ pub(super) fn clipboard_reply_bytes(selection: &str, text: &str, bel: bool) -> O
     Some(
         format!(
             "\x1b]52;{selection};{}{}",
-            STANDARD.encode(text),
+            crate::base64_rfc4648::encode(text.as_bytes()),
             terminator(bel)
         )
         .into_bytes(),

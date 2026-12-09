@@ -2,11 +2,6 @@ use super::*;
 
 use std::collections::{HashMap, HashSet};
 
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
-};
-
 use super::file::{inflate, read_file_payload};
 use super::placement::{parent_origin, prune_orphans};
 
@@ -356,10 +351,7 @@ impl GraphicsStore {
                 None,
             );
         }
-        let bytes = match STANDARD
-            .decode(body)
-            .or_else(|_| STANDARD_NO_PAD.decode(body))
-        {
+        let bytes = match crate::base64_rfc4648::decode(body) {
             Ok(bytes) => bytes,
             Err(_) => {
                 return (

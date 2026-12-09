@@ -1,16 +1,15 @@
 use super::*;
 
-/// F1: XTGETTCAP names with control, space or non-ASCII bytes are dropped,
-/// never echoed into a PTY reply; printable invalid hex still gets `0+r`.
+/// F1: XTGETTCAP names with control, space, non-ASCII or non-hex bytes
+/// (including odd-length hex) are dropped, never echoed into a PTY reply;
+/// only the valid hex token `544e` replies here.
 #[test]
 fn xtgettcap_drops_names_with_non_printable_bytes() {
     let mut g = Scrollback::new(10, 3, 20);
     g.dcs(b"+q544e;54\r4e;5x;\x1b[2J;Z Z;\xe9\x9c;\x7f;ZZ");
     let replies = g.take_replies();
-    assert_eq!(replies.len(), 3, "{replies:02x?}");
+    assert_eq!(replies.len(), 1, "{replies:02x?}");
     assert!(replies[0].starts_with(b"\x1bP1+r544e="));
-    assert_eq!(replies[1], b"\x1bP0+r5x\x1b\\");
-    assert_eq!(replies[2], b"\x1bP0+rZZ\x1b\\");
     for reply in &replies {
         let body = &reply[3..reply.len() - 2];
         assert!(

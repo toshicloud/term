@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod base64_rfc4648;
 pub mod cell;
 pub mod dirty;
 pub mod encode;

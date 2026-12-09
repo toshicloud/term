@@ -383,6 +383,7 @@ fn kitty_crop_invalid_numbers_are_einval_and_leave_store_intact() {
     );
 }
 
+#[cfg(feature = "graphics")]
 #[test]
 fn zlib_payload_decodes_like_direct_data_including_chunks() {
     let mut graphics = GraphicsStore::default();
@@ -410,6 +411,7 @@ fn zlib_payload_decodes_like_direct_data_including_chunks() {
     assert_eq!(graphics.data.get(&202).map(|d| d.bytes.to_vec()), Some(raw));
 }
 
+#[cfg(feature = "graphics")]
 #[test]
 fn zlib_bomb_is_enospc_and_store_stays_empty() {
     let mut graphics = GraphicsStore::default();
@@ -433,6 +435,7 @@ fn zlib_bomb_is_enospc_and_store_stays_empty() {
     assert_eq!(graphics.bytes, 0);
 }
 
+#[cfg(feature = "graphics")]
 #[test]
 fn zlib_corrupt_stream_is_einval_and_unknown_compression_enotsup() {
     let mut graphics = GraphicsStore::default();

@@ -11,21 +11,35 @@ fn animation_frames_advance_loop_and_compose() {
     let (reply, _) = graphics.handle_apc(frame.as_bytes(), 0, 0, false);
     assert_eq!(reply, [ok_reply(401, 0)]);
     // Frame 3: zlib RGB data in two chunks over a transparent background.
-    let packed = STANDARD.encode(zlib(&[255, 255, 255, 0, 0, 0]));
-    let split = packed.len() / 8 * 4;
-    let (head, tail) = packed.split_at(split);
-    let first = format!("Ga=f,i=401,f=24,s=2,v=1,z=50,o=z,m=1;{head}");
-    assert!(
-        graphics
-            .handle_apc(first.as_bytes(), 0, 0, false)
-            .0
-            .is_empty()
-    );
-    let rest = format!("Gm=0;{tail}");
-    assert_eq!(
-        graphics.handle_apc(rest.as_bytes(), 0, 0, false).0,
-        [ok_reply(401, 0)]
-    );
+    #[cfg(feature = "graphics")]
+    {
+        let packed = STANDARD.encode(zlib(&[255, 255, 255, 0, 0, 0]));
+        let split = packed.len() / 8 * 4;
+        let (head, tail) = packed.split_at(split);
+        let first = format!("Ga=f,i=401,f=24,s=2,v=1,z=50,o=z,m=1;{head}");
+        assert!(
+            graphics
+                .handle_apc(first.as_bytes(), 0, 0, false)
+                .0
+                .is_empty()
+        );
+        let rest = format!("Gm=0;{tail}");
+        assert_eq!(
+            graphics.handle_apc(rest.as_bytes(), 0, 0, false).0,
+            [ok_reply(401, 0)]
+        );
+    }
+    #[cfg(not(feature = "graphics"))]
+    {
+        // Without `graphics` there is no zlib decoder; send the same
+        // frame uncompressed so the rest of this test can compose it.
+        let direct = STANDARD.encode([255, 255, 255, 0, 0, 0]);
+        let frame = format!("Ga=f,i=401,f=24,s=2,v=1,z=50;{direct}");
+        assert_eq!(
+            graphics.handle_apc(frame.as_bytes(), 0, 0, false).0,
+            [ok_reply(401, 0)]
+        );
+    }
     graphics.handle_apc(b"Ga=a,i=401,r=1,z=10", 0, 0, false);
     assert!(!graphics.advance_animations(10), "stopped animations hold");
     graphics.handle_apc(b"Ga=a,i=401,s=3,v=1", 0, 0, false);

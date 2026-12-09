@@ -21,7 +21,8 @@ pub fn paste_is_safe(text: &str) -> bool {
 ///
 /// There is no option to keep paste markers or unsafe controls: they are
 /// always removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PasteOptions {
     /// Wrap the text in `ESC [ 200 ~` ... `ESC [ 201 ~` (mode 2004).
     pub bracketed: bool,

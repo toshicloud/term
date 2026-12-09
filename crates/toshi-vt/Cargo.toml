@@ -10,8 +10,7 @@ description = "Pure-Rust, #![forbid(unsafe_code)], clockless VT parser, grid, re
 include = ["src/**", "Cargo.toml", "README.md", "LICENSE-*"]
 
 [dependencies]
-base64.workspace = true
-flate2.workspace = true
+flate2 = { workspace = true, optional = true }
 lz4_flex.workspace = true
 memchr.workspace = true
 unicode-segmentation.workspace = true
@@ -19,8 +18,10 @@ unicode-width.workspace = true
 web-time.workspace = true
 
 [features]
-default = ["workspace-ui"]
+default = []
 workspace-ui = []
+compress = []
+graphics = ["dep:flate2"]
 
 [lints]
 workspace = true

@@ -1,10 +1,12 @@
+#[cfg(any(feature = "graphics", not(target_arch = "wasm32")))]
 use std::io::Read;
-
-use flate2::read::ZlibDecoder;
 
 /// Inflate a zlib payload, reading at most `cap + 1` bytes so a
 /// decompression bomb is rejected without unbounded allocation.
+#[cfg(feature = "graphics")]
 pub(super) fn inflate(raw: &[u8], cap: usize) -> Result<Vec<u8>, &'static str> {
+    use flate2::read::ZlibDecoder;
+
     let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
     let mut out = Vec::new();
     ZlibDecoder::new(raw)
@@ -15,6 +17,12 @@ pub(super) fn inflate(raw: &[u8], cap: usize) -> Result<Vec<u8>, &'static str> {
         return Err("ENOSPC:decompressed payload limit");
     }
     Ok(out)
+}
+
+/// Zlib support is compiled out without the `graphics` feature.
+#[cfg(not(feature = "graphics"))]
+pub(super) fn inflate(_raw: &[u8], _cap: usize) -> Result<Vec<u8>, &'static str> {
+    Err(super::ENOTSUP_OPTION)
 }
 
 #[cfg(target_arch = "wasm32")]

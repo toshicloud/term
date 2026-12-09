@@ -29,6 +29,7 @@ impl KeyMods {
 
 /// Platform-neutral identity of a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PhysicalKey {
     /// A character-producing key.
     Char(char),
@@ -88,6 +89,7 @@ pub enum PhysicalKey {
 
 /// Which instance of a duplicated key was used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum KeyLocation {
     /// The only or main instance of the key.
     #[default]
@@ -139,6 +141,7 @@ impl KeyEvent {
 
 /// Mouse tracking level requested by the application.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MouseTracking {
     /// Mouse reporting is disabled.
     #[default]
@@ -158,6 +161,7 @@ pub const MAX_MOUSE_WHEEL_STEPS: u32 = 64;
 
 /// A copy of terminal state at event dispatch; owned by each surface's grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InputModes {
     /// Application cursor key mode is on.
     pub app_cursor: bool,
@@ -175,6 +179,7 @@ pub struct InputModes {
 
 /// A mouse button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MouseButton {
     /// Primary (left) button.
     Left,
@@ -186,6 +191,7 @@ pub enum MouseButton {
 
 /// What a mouse event did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MouseEventKind {
     /// A button was pressed.
     Press(MouseButton),
@@ -221,6 +227,7 @@ pub struct MouseEvent {
 /// Host action produced by a mouse event.
 #[cfg(feature = "workspace-ui")]
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MouseAction {
     /// Write these bytes to the PTY.
     WritePty(Vec<u8>),
@@ -247,6 +254,7 @@ pub struct PromptInput {
 
 /// User-configurable input behaviour.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct InputPolicy {
     /// Holding Shift keeps mouse events local instead of reporting them to the application.
     pub mouse_shift_override: bool,
@@ -263,6 +271,7 @@ pub struct Preedit {
 
 /// IME composition update.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum CompositionEvent {
     /// The composition text changed.
     Preedit(Preedit),
@@ -283,6 +292,7 @@ impl Default for InputPolicy {
 /// What a selected keyboard-hint target does when its label is typed.
 #[cfg(feature = "workspace-ui")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HintAction {
     /// Copy the target text to the clipboard.
     Copy,
@@ -307,6 +317,7 @@ impl HintAction {
 /// Host action produced by keyboard, text, focus or click input.
 #[cfg(feature = "workspace-ui")]
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyAction {
     /// Write these bytes to the PTY.
     WritePty(Vec<u8>),

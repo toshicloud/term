@@ -25,6 +25,7 @@ pub fn encode_key(ev: &KeyEvent, modes: &InputModes) -> Option<Vec<u8>> {
 
 /// Options for [`encode_key_with_options`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeyEncodeOptions {
     /// Use the compact dialect of the stable C ABI (`toshi_vt_encode_key`)
     /// instead of [`encode_key`]'s:

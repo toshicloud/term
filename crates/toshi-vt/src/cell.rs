@@ -95,6 +95,7 @@ bitflags_attr! {}
 /// the any-underline flag so existing `contains(UNDERLINE)` callers still work.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Underline {
     /// No underline.
     #[default]
@@ -269,6 +270,7 @@ impl Default for Cell {
 /// Shape used to draw the cursor.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum CursorShape {
     /// Filled block cursor.
     #[default]

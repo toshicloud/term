@@ -444,3 +444,68 @@ fn kitty_empty_crop_does_not_clear_pending_wrap() {
     assert_eq!(g.line_text(1).chars().next(), Some('Z'));
     assert_eq!(g.cursor.row, 1);
 }
+
+#[test]
+fn osc133_caps_command_and_output_text_on_char_boundaries() {
+    use crate::scrollback::blocks::{MAX_BLOCK_COMMAND_BYTES, MAX_BLOCK_OUTPUT_BYTES};
+    let mut g = Scrollback::new(80, 6, 1000);
+    g.osc(b"133;A");
+    g.print_ascii(b"$ ");
+    g.osc(b"133;B");
+    // 1 ASCII byte then 2-byte chars: the cap (even) falls mid-character.
+    g.print('a');
+    for _ in 0..3000 {
+        g.print('\u{e9}');
+    }
+    g.osc(b"133;C");
+    g.execute(b'\r');
+    g.execute(b'\n');
+    g.print_ascii(&[b'o'; 20_000]);
+    g.osc(b"133;D;0");
+    let block = &g.blocks()[0];
+    assert_eq!(block.command.len(), MAX_BLOCK_COMMAND_BYTES - 1);
+    assert!(block.command.starts_with("a\u{e9}"));
+    assert!(block.command[1..].chars().all(|c| c == '\u{e9}'));
+    assert_eq!(block.output.len(), MAX_BLOCK_OUTPUT_BYTES);
+    assert!(block.output.chars().all(|c| c == 'o'));
+}
+
+#[test]
+fn osc133_evicts_oldest_blocks_past_total_byte_cap() {
+    use crate::scrollback::blocks::{MAX_BLOCK_OUTPUT_BYTES, MAX_TOTAL_BLOCK_BYTES};
+    // Wide rows and deep history so only the byte cap evicts blocks.
+    let mut g = Scrollback::new(1024, 4, 4000);
+    let rounds = MAX_TOTAL_BLOCK_BYTES / MAX_BLOCK_OUTPUT_BYTES + 8;
+    let mut last_id = None;
+    for _ in 0..rounds {
+        g.osc(b"133;A");
+        g.print_ascii(b"$ ");
+        g.osc(b"133;B");
+        g.print_ascii(b"cat big");
+        g.osc(b"133;C");
+        g.execute(b'\r');
+        g.execute(b'\n');
+        g.print_ascii(&[b'o'; MAX_BLOCK_OUTPUT_BYTES + 100]);
+        g.execute(b'\r');
+        g.execute(b'\n');
+        g.osc(b"133;D;0");
+        last_id = g.blocks().last().map(|b| b.id);
+    }
+    let last_id = last_id.expect("block");
+    let blocks = g.blocks();
+    let total: usize = blocks
+        .iter()
+        .map(|b| b.command.len() + b.output.len() + b.cwd.len())
+        .sum();
+    assert!(total <= MAX_TOTAL_BLOCK_BYTES, "{total}");
+    assert!(blocks.len() < rounds, "{}", blocks.len());
+    assert!(blocks.len() >= MAX_TOTAL_BLOCK_BYTES / MAX_BLOCK_OUTPUT_BYTES - 1);
+    assert!(
+        blocks
+            .iter()
+            .all(|b| b.output.len() == MAX_BLOCK_OUTPUT_BYTES)
+    );
+    // Eviction drops the oldest blocks; the newest survives.
+    assert_eq!(blocks.last().map(|b| b.id), Some(last_id));
+    assert!(blocks.windows(2).all(|w| w[1].id == w[0].id + 1));
+}

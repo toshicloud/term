@@ -1,5 +1,10 @@
 use super::*;
 
+/// Combining code points kept per cell after the base (UAX #29 cluster cap).
+const MAX_GRAPHEME_COMBINING: usize = 16;
+/// UTF-8 bytes kept per stored grapheme cluster.
+const MAX_GRAPHEME_BYTES: usize = 64;
+
 impl Scrollback {
     pub(crate) fn backspace(&mut self) {
         self.wrap_pending = false;
@@ -131,33 +136,31 @@ impl Scrollback {
         if is_standalone_base(c) && is_standalone_base(last) {
             return false;
         }
-        // Candidate cluster on the stack; only a cluster longer than the
-        // buffer, or a successful join (stored as `Arc<str>`), allocates.
+        // Candidate cluster on the stack: stored clusters never exceed
+        // `MAX_GRAPHEME_BYTES`, so base + one char always fits without heap
+        // allocation; only a successful join (stored as `Arc<str>`) allocates.
         let mut glyph = [0u8; 4];
         let base: &str = match cluster {
             Some(s) => s,
             None => cell.glyph().encode_utf8(&mut glyph),
         };
         let total = base.len() + c.len_utf8();
-        let mut stack = [0u8; 64];
-        let heap: String;
-        let text: &str = if total <= stack.len() {
-            stack[..base.len()].copy_from_slice(base.as_bytes());
-            c.encode_utf8(&mut stack[base.len()..total]);
-            match std::str::from_utf8(&stack[..total]) {
-                Ok(text) => text,
-                Err(_) => return false,
-            }
-        } else {
-            let mut s = String::with_capacity(total);
-            s.push_str(base);
-            s.push(c);
-            heap = s;
-            &heap
-        };
-        let mut graphemes = text.graphemes(true);
-        if graphemes.next().is_none() || graphemes.next().is_some() {
+        let mut stack = [0u8; MAX_GRAPHEME_BYTES + 4];
+        if total > stack.len() {
             return false;
+        }
+        stack[..base.len()].copy_from_slice(base.as_bytes());
+        c.encode_utf8(&mut stack[base.len()..total]);
+        let Ok(text) = std::str::from_utf8(&stack[..total]) else {
+            return false;
+        };
+        if text.graphemes(true).count() != 1 {
+            return false;
+        }
+        // `c` extends the cluster: past either cap, drop the excess mark so a
+        // Zalgo flood can neither grow memory nor spill into new cells.
+        if total > MAX_GRAPHEME_BYTES || base.chars().count() > MAX_GRAPHEME_COMBINING {
+            return true;
         }
         let width = cluster_width(text);
         let text: Arc<str> = Arc::from(text);
@@ -325,7 +328,7 @@ impl Scrollback {
                     }
                 }
             }
-            2 | 3 => {
+            2 => {
                 let grid = self.grid_mut();
                 for r in grid.iter_mut() {
                     if selective {
@@ -337,13 +340,11 @@ impl Scrollback {
                 // Ghostty eraseDisplay .complete: always clear pending wrap
                 // (Terminal.zig ~2547), including selective DECSED.
                 self.wrap_pending = false;
-                // ED 3 (xterm "erase saved lines") also drops primary scrollback.
-                // DECSED `?3J` and the alternate screen keep it; the cursor and
-                // visible grid are untouched by the history clear.
-                if mode == 3 && !selective && !self.in_alt {
-                    self.clear_scrollback();
-                }
             }
+            // ED 3 (xterm "erase saved lines") drops primary scrollback only.
+            // DECSED `?3J` and the alternate screen keep it; the cursor,
+            // visible grid and pending wrap are untouched.
+            3 if !selective && !self.in_alt => self.clear_scrollback(),
             _ => {}
         }
         let _ = cursor_col;
