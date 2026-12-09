@@ -539,3 +539,127 @@ fn find_special_matches_scalar_across_block_boundaries() {
         }
     }
 }
+
+/// PM (`ESC ^`) and SOS (`ESC X`) strings are discarded until ST/CAN/SUB:
+/// no payload reaches the screen and `flush_esc` is never called.
+#[test]
+fn pm_and_sos_are_ignored_until_st() {
+    for intro in [&b"\x1b^"[..], &b"\x1bX"[..]] {
+        for term in [&b"\x1b\\"[..], &b"\x9c"[..]] {
+            let mut input = b"A".to_vec();
+            input.extend_from_slice(intro);
+            input.extend_from_slice(b"secret payload \xC3\xBC \xE4\xB8\x9C text");
+            input.extend_from_slice(term);
+            input.push(b'B');
+            let r = feed(&input);
+            assert_eq!(r.printed(), "AB", "{intro:02x?} {term:02x?}");
+            assert!(r.esc.is_empty() && r.exec.is_empty() && r.csi.is_empty());
+        }
+    }
+}
+
+#[test]
+fn pm_and_sos_abort_on_can_and_sub() {
+    let r = feed(b"\x1b^junk\x18A\x1bXjunk\x1aB");
+    assert_eq!(r.printed(), "AB");
+    assert_eq!(r.exec, [0x18, 0x1A]);
+    assert!(r.esc.is_empty());
+    // ESC followed by a non-ST byte keeps ignoring; ESC ESC \ still ends it.
+    let r = feed(b"\x1b^a\x1bxb\x1b[31mc\x1b\x1b\\Z");
+    assert_eq!(r.printed(), "Z");
+    assert!(r.esc.is_empty() && r.csi.is_empty());
+}
+
+#[test]
+fn pm_and_sos_split_across_feeds() {
+    let mut p = VtParser::new();
+    let mut r = Rec::new();
+    p.feed(b"\x1b^ab\xE4\xB8", &mut r);
+    p.feed(b"\x9cstill ignored\x1b", &mut r);
+    p.feed(b"\\Z", &mut r);
+    assert_eq!(r.printed(), "Z");
+    assert!(r.esc.is_empty());
+}
+
+/// 8-bit ST ends OSC, DCS, APC, PM and SOS without leaking into the payload.
+#[test]
+fn eight_bit_st_terminates_strings() {
+    let r = feed(b"\x1b]2;title\x9cA");
+    assert_eq!(r.osc, [b"2;title".to_vec()]);
+    assert_eq!(r.printed(), "A");
+    let r = feed(b"\x9d2;c1\x9cA");
+    assert_eq!(r.osc, [b"2;c1".to_vec()]);
+    assert_eq!(r.printed(), "A");
+    let r = feed(b"\x1bP$qm\x9cB");
+    assert_eq!(r.dcs, [b"$qm".to_vec()]);
+    assert_eq!(r.printed(), "B");
+    let r = feed(b"\x1b_Gabc\x9cC");
+    assert_eq!(r.apc, [b"Gabc".to_vec()]);
+    assert_eq!(r.printed(), "C");
+    let r = feed(b"\x1b^pm\x9cD\x1bXsos\x9cE");
+    assert_eq!(r.printed(), "DE");
+    // Empty DCS header ended by 8-bit ST dispatches nothing.
+    let r = feed(b"\x1bP\x9cF");
+    assert!(r.dcs.is_empty());
+    assert_eq!(r.printed(), "F");
+}
+
+/// `0x9C` inside a valid UTF-8 sequence is payload, not ST.
+#[test]
+fn utf8_containing_9c_does_not_terminate_strings() {
+    // Ü = C3 9C, 东 = E4 B8 9C, 😜 = F0 9F 98 9C.
+    let payloads: [&[u8]; 3] = ["Ü".as_bytes(), "东".as_bytes(), "\u{1F61C}".as_bytes()];
+    for payload in payloads {
+        assert!(payload.ends_with(&[0x9C]));
+        let mut osc = b"\x1b]2;a".to_vec();
+        osc.extend_from_slice(payload);
+        osc.extend_from_slice(b"b\x07Z");
+        let r = feed(&osc);
+        let mut want = b"2;a".to_vec();
+        want.extend_from_slice(payload);
+        want.push(b'b');
+        assert_eq!(r.osc, [want.clone()], "osc {payload:02x?}");
+        assert_eq!(r.printed(), "Z");
+
+        let mut apc = b"\x1b_Ga".to_vec();
+        apc.extend_from_slice(payload);
+        apc.extend_from_slice(b"b\x9cZ");
+        let r = feed(&apc);
+        assert_eq!(r.apc.len(), 1, "apc {payload:02x?}");
+        assert!(r.apc[0].starts_with(b"Ga") && r.apc[0].ends_with(b"b"));
+        assert_eq!(r.printed(), "Z");
+
+        let mut dcs = b"\x1bP$qa".to_vec();
+        dcs.extend_from_slice(payload);
+        dcs.extend_from_slice(b"b\x9cZ");
+        let r = feed(&dcs);
+        assert_eq!(r.dcs.len(), 1, "dcs {payload:02x?}");
+        assert!(r.dcs[0].ends_with(b"b"));
+        assert_eq!(r.printed(), "Z");
+
+        let mut pm = b"\x1b^a".to_vec();
+        pm.extend_from_slice(payload);
+        pm.extend_from_slice(b"b\x9cZ");
+        let r = feed(&pm);
+        assert_eq!(r.printed(), "Z", "pm {payload:02x?}");
+
+        // Split across feeds right before the 0x9C.
+        let mut p = VtParser::new();
+        let mut r = Rec::new();
+        let mut first = b"\x1b]2;a".to_vec();
+        first.extend_from_slice(&payload[..payload.len() - 1]);
+        p.feed(&first, &mut r);
+        let mut second = vec![0x9C];
+        second.extend_from_slice(b"b\x9cZ");
+        p.feed(&second, &mut r);
+        let mut want = b"2;a".to_vec();
+        want.extend_from_slice(payload);
+        want.push(b'b');
+        assert_eq!(r.osc, [want], "split osc {payload:02x?}");
+        assert_eq!(r.printed(), "Z");
+    }
+    // A complete UTF-8 sequence followed by a real 0x9C still terminates.
+    let r = feed(b"\x1b]2;\xC3\xBC\x9cZ");
+    assert_eq!(r.osc, ["2;ü".as_bytes().to_vec()]);
+    assert_eq!(r.printed(), "Z");
+}

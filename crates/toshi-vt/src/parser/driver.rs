@@ -1,5 +1,7 @@
 use super::core::VtParser;
-use super::scan::{append_control, find_osc_end, find_special, leading_utf8_run};
+use super::scan::{
+    append_control, find_ignore_end, find_special, find_string_end, leading_utf8_run, next_tail,
+};
 use super::sink::VtSink;
 use super::state::{SYNC_TIMEOUT, State};
 
@@ -133,21 +135,19 @@ impl VtParser {
                 }
                 State::OscString => {
                     let rest = &bytes[i..];
-                    if let Some(rel) = find_osc_end(rest) {
+                    if let Some(rel) = find_string_end(&self.osc, rest, true) {
                         append_control(&mut self.osc, &rest[..rel], &mut self.string_overflow);
-                        i += rel;
-                        if i < bytes.len() {
-                            let b = bytes[i];
-                            i += 1;
-                            if b == 0x07 {
-                                let osc = std::mem::take(&mut self.osc);
-                                if !self.string_overflow {
-                                    self.emit_osc(&osc, true, sink);
-                                }
-                                self.state = State::Ground;
-                            } else if b == 0x1B {
-                                self.state = State::OscEsc;
+                        let b = rest[rel];
+                        i += rel + 1;
+                        if b == 0x1B {
+                            self.state = State::OscEsc;
+                        } else {
+                            // BEL or 8-bit ST.
+                            let osc = std::mem::take(&mut self.osc);
+                            if !self.string_overflow {
+                                self.emit_osc(&osc, b == 0x07, sink);
                             }
+                            self.state = State::Ground;
                         }
                     } else {
                         append_control(&mut self.osc, rest, &mut self.string_overflow);
@@ -170,7 +170,7 @@ impl VtParser {
                 State::ApcString => {
                     // Terminated by ST only (`ESC \` or 8-bit 0x9C); BEL is payload.
                     let rest = &bytes[i..];
-                    if let Some(rel) = memchr::memchr2(0x1B, 0x9C, rest) {
+                    if let Some(rel) = find_string_end(&self.apc, rest, false) {
                         append_control(&mut self.apc, &rest[..rel], &mut self.string_overflow);
                         i += rel + 1;
                         if rest[rel] == 0x9C {
@@ -217,10 +217,7 @@ impl VtParser {
                 }
                 State::DcsIgnore => {
                     let rest = &bytes[i..];
-                    match rest
-                        .iter()
-                        .position(|&b| matches!(b, 0x18 | 0x1A | 0x1B | 0x9C))
-                    {
+                    match find_ignore_end(&[0; 3], rest) {
                         Some(rel) => {
                             let b = rest[rel];
                             i += rel + 1;
@@ -261,10 +258,23 @@ impl VtParser {
                 }
                 State::DcsString => {
                     let rest = &bytes[i..];
-                    if let Some(end) = rest.iter().position(|b| *b == 0x1b) {
+                    if let Some(end) = find_string_end(&self.dcs, rest, false) {
                         append_control(&mut self.dcs, &rest[..end], &mut self.string_overflow);
+                        let b = rest[end];
                         i += end + 1;
-                        self.state = State::DcsEsc;
+                        if b == 0x1B {
+                            self.state = State::DcsEsc;
+                        } else {
+                            // 8-bit ST.
+                            if !self.string_overflow && !self.ignored {
+                                let payload = std::mem::take(&mut self.dcs);
+                                sink.dcs(&payload);
+                            } else {
+                                self.dcs.clear();
+                            }
+                            self.ignored = false;
+                            self.state = State::Ground;
+                        }
                     } else {
                         append_control(&mut self.dcs, rest, &mut self.string_overflow);
                         break;
@@ -281,6 +291,42 @@ impl VtParser {
                     }
                     self.ignored = false;
                     self.state = State::Ground;
+                }
+                State::IgnoreString { tail } => {
+                    let rest = &bytes[i..];
+                    match find_ignore_end(&tail, rest) {
+                        Some(rel) => {
+                            let b = rest[rel];
+                            i += rel + 1;
+                            match b {
+                                0x1B => self.state = State::IgnoreEsc,
+                                0x9C => self.state = State::Ground,
+                                _ => {
+                                    self.emit_exec(b, sink);
+                                    self.state = State::Ground;
+                                }
+                            }
+                        }
+                        None => {
+                            self.state = State::IgnoreString {
+                                tail: next_tail(tail, rest),
+                            };
+                            break;
+                        }
+                    }
+                }
+                State::IgnoreEsc => {
+                    let b = bytes[i];
+                    i += 1;
+                    match b {
+                        b'\\' | 0x9C => self.state = State::Ground,
+                        0x18 | 0x1A => {
+                            self.emit_exec(b, sink);
+                            self.state = State::Ground;
+                        }
+                        0x1B => {}
+                        _ => self.state = State::IgnoreString { tail: [0; 3] },
+                    }
                 }
             }
         }

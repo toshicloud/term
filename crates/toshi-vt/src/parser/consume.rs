@@ -106,6 +106,7 @@ impl VtParser {
                 self.string_overflow = false;
                 self.state = State::DcsEntry;
             }
+            b'^' | b'X' => self.state = State::IgnoreString { tail: [0; 3] },
             0x20..=0x2F => {
                 self.push_inter(b);
                 self.state = State::EscIntermediate;
@@ -221,6 +222,13 @@ impl VtParser {
                 // `ESC \` ends the (empty) string; any other byte aborts it.
                 self.ignored = true;
                 self.state = State::DcsEsc;
+            }
+            // 8-bit ST ends the header without dispatching.
+            0x9C => {
+                self.reset_params();
+                self.dcs.clear();
+                self.ignored = false;
+                self.state = State::Ground;
             }
             // VT500: C0 and DEL are ignored while the header is collected.
             0x00..=0x1F | 0x7F => {}

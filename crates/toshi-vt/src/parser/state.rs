@@ -23,6 +23,16 @@ pub(super) enum State {
     DcsIgnoreEsc,
     DcsString,
     DcsEsc,
+    /// `ESC ^` (PM) or `ESC X` (SOS): payload is discarded until ST, CAN or SUB.
+    /// `tail` holds the last three payload bytes so an 8-bit ST (`0x9C`) that is
+    /// really the continuation of a UTF-8 sequence split across feeds is not
+    /// mistaken for a terminator.
+    IgnoreString {
+        tail: [u8; 3],
+    },
+    /// `ESC` inside a PM/SOS string: only `\` ends it; anything else but
+    /// CAN/SUB (abort) or another `ESC` resumes ignoring.
+    IgnoreEsc,
     /// `lo..=hi` is the valid range for the next continuation byte (RFC 3629 §4).
     Utf8 {
         need: u8,
