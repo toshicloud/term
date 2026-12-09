@@ -90,8 +90,10 @@ pub(super) fn leading_utf8_run(hay: &[u8]) -> &str {
     std::str::from_utf8(&hay[..end]).unwrap_or_default()
 }
 
-/// Whether the byte `0x9C` at `hay[pos]` completes a well-formed UTF-8
-/// sequence (`Ü` = C3 9C, `东` = E4 B8 9C) rather than being an 8-bit ST.
+/// Whether the byte `0x9C` at `hay[pos]` is a continuation byte of a UTF-8
+/// sequence (final: `Ü` = C3 9C, `东` = E4 B8 9C; interior: `✓` = E2 9C 93,
+/// U+1C000 = F0 9C 80 80) rather than an 8-bit ST. The preceding bytes must be
+/// a lead plus continuations that RFC 3629 allows to be followed by `0x9C`.
 /// `prior` is the payload already consumed before `hay`, so a sequence split
 /// across feeds is recognised too.
 pub(super) fn is_utf8_tail_9c(prior: &[u8], hay: &[u8], pos: usize) -> bool {
@@ -118,8 +120,9 @@ pub(super) fn is_utf8_tail_9c(prior: &[u8], hay: &[u8], pos: usize) -> bool {
             0x80..=0xBF => continue,
             _ => return false,
         };
+        // `0x9C` is byte k+2 of the sequence, which must be at least that long.
         let second = if k == 0 { 0x9C } else { back(k).unwrap_or(0) };
-        return len == k + 2 && (lo..=hi).contains(&second);
+        return len >= k + 2 && (lo..=hi).contains(&second);
     }
     false
 }
