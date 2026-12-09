@@ -49,7 +49,6 @@ pub(super) enum PackAsk {
     None,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 enum ChunkBody {
     Raw(Arc<Vec<Row>>),
     Packed(PackedChunk),
@@ -62,7 +61,6 @@ enum ChunkBody {
 
 /// Frozen, owned packing job. `serial` + `epoch` identify the exact chunk
 /// content that was frozen; the row copy is immutable and lives off-lock.
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) struct PackJob {
     pub store_id: u64,
     pub serial: u64,
@@ -76,7 +74,6 @@ pub(super) struct PackJob {
     pub caps: ChunkCaps,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) enum PackOutcome {
     Packed(PackedChunk),
     Cold {
@@ -91,7 +88,6 @@ pub(super) enum PackOutcome {
 /// Identity of a frozen chunk. `store_id` never repeats across rebuilds, so a
 /// stale job can never match a different store instance.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) struct PackId {
     pub store_id: u64,
     pub serial: u64,
@@ -99,7 +95,6 @@ pub(super) struct PackId {
     pub rows: u32,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) struct Packed {
     pub id: PackId,
     pub outcome: PackOutcome,
@@ -111,7 +106,6 @@ pub(super) struct Packed {
 /// Run an owned job outside any lock. Encodes, optionally compresses, and
 /// compares the final candidate **and** the intermediate packed candidate
 /// against the raw rows; keeps raw when neither wins.
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) fn pack_job(job: PackJob) -> Packed {
     let caps = job.caps;
     let live: &[Row] = &job.raw[job.skip.min(job.raw.len() as u32) as usize..];
@@ -268,75 +262,78 @@ impl Iterator for DrainRows {
                 return Some(row);
             }
             let chunk = self.chunks.next()?;
-            let rows: Vec<Row> = match chunk.body {
-                ChunkBody::Raw(arc) => {
-                    // Uniquely owned raw chunks move out without copying; a
-                    // chunk shared with one in-flight pack job is the only
-                    // case that copies (bounded to that single chunk).
-                    match Arc::try_unwrap(arc) {
-                        Ok(mut rows) => {
-                            if chunk.skip > 0 {
-                                rows.drain(..chunk.skip as usize);
-                            }
-                            rows
-                        }
-                        Err(shared) => {
-                            let skip = chunk.skip as usize;
-                            let mut out = Vec::with_capacity(shared.len().saturating_sub(skip));
-                            for row in shared.iter().skip(skip) {
-                                out.push(clone_row(row));
-                            }
-                            out
-                        }
+            self.current = take_chunk_rows(chunk, &mut self.scratch, self.caps).into_iter();
+        }
+    }
+}
+
+/// Consume one chunk into its live rows (the evicted `skip` prefix is
+/// dropped). Raw bodies move out without copying unless shared with an
+/// in-flight pack job; packed/cold bodies decode only this chunk. Decode or
+/// format failures panic (never blanked or truncated).
+fn take_chunk_rows(chunk: Chunk, scratch: &mut Scratch, caps: ChunkCaps) -> Vec<Row> {
+    match chunk.body {
+        ChunkBody::Raw(arc) => {
+            // Uniquely owned raw chunks move out without copying; a
+            // chunk shared with one in-flight pack job is the only
+            // case that copies (bounded to that single chunk).
+            match Arc::try_unwrap(arc) {
+                Ok(mut rows) => {
+                    if chunk.skip > 0 {
+                        rows.drain(..chunk.skip as usize);
                     }
+                    rows
                 }
-                ChunkBody::Packed(p) => {
-                    let estimate = chunk::decoded_estimate(&p.blob).unwrap_or_else(|e| {
-                        panic!("internal corruption: packed chunk estimate failed: {e:?}")
-                    });
-                    let mut budget = DecodeBudget::new(estimate, self.caps.max_map_entries);
-                    // Skipped rows are logically evicted and must not re-enter
-                    // the stream.
-                    chunk::decode_rows_range(
-                        &p.blob,
-                        &p.clusters,
-                        &p.links,
-                        chunk.skip,
-                        chunk.rows,
-                        self.caps,
-                        &mut budget,
-                    )
-                    .unwrap_or_else(|e| {
-                        panic!("internal corruption: packed chunk decode failed: {e:?}")
-                    })
+                Err(shared) => {
+                    let skip = chunk.skip as usize;
+                    let mut out = Vec::with_capacity(shared.len().saturating_sub(skip));
+                    for row in shared.iter().skip(skip) {
+                        out.push(clone_row(row));
+                    }
+                    out
                 }
-                ChunkBody::Cold {
-                    cold,
-                    clusters,
-                    links,
-                } => {
-                    let raw = chunk::decompress(&cold, &mut self.scratch).unwrap_or_else(|e| {
-                        panic!("internal corruption: cold chunk decompress failed: {e:?}")
-                    });
-                    let estimate = chunk::decoded_estimate(raw).unwrap_or_else(|e| {
-                        panic!("internal corruption: cold chunk estimate failed: {e:?}")
-                    });
-                    let mut budget = DecodeBudget::new(estimate, self.caps.max_map_entries);
-                    chunk::decode_rows_range(
-                        raw,
-                        &clusters,
-                        &links,
-                        chunk.skip,
-                        chunk.rows,
-                        self.caps,
-                        &mut budget,
-                    )
-                    .unwrap_or_else(|e| {
-                        panic!("internal corruption: cold chunk decode failed: {e:?}")
-                    })
-                }
-            };
-            self.current = rows.into_iter();
+            }
+        }
+        ChunkBody::Packed(p) => {
+            let estimate = chunk::decoded_estimate(&p.blob).unwrap_or_else(|e| {
+                panic!("internal corruption: packed chunk estimate failed: {e:?}")
+            });
+            let mut budget = DecodeBudget::new(estimate, caps.max_map_entries);
+            // Skipped rows are logically evicted and must not re-enter
+            // the stream.
+            chunk::decode_rows_range(
+                &p.blob,
+                &p.clusters,
+                &p.links,
+                chunk.skip,
+                chunk.rows,
+                caps,
+                &mut budget,
+            )
+            .unwrap_or_else(|e| panic!("internal corruption: packed chunk decode failed: {e:?}"))
+        }
+        ChunkBody::Cold {
+            cold,
+            clusters,
+            links,
+        } => {
+            let raw = chunk::decompress(&cold, scratch).unwrap_or_else(|e| {
+                panic!("internal corruption: cold chunk decompress failed: {e:?}")
+            });
+            let estimate = chunk::decoded_estimate(raw).unwrap_or_else(|e| {
+                panic!("internal corruption: cold chunk estimate failed: {e:?}")
+            });
+            let mut budget = DecodeBudget::new(estimate, caps.max_map_entries);
+            chunk::decode_rows_range(
+                raw,
+                &clusters,
+                &links,
+                chunk.skip,
+                chunk.rows,
+                caps,
+                &mut budget,
+            )
+            .unwrap_or_else(|e| panic!("internal corruption: cold chunk decode failed: {e:?}"))
         }
     }
 }
@@ -346,11 +343,8 @@ impl Iterator for DrainRows {
 /// equals raw live + packed + cold rows; `raw_dead_rows` is the physically
 /// retained evicted prefix of partially pruned chunks.
 #[derive(Debug, Default, Clone, Copy)]
-#[allow(
-    dead_code,
-    reason = "constructed only by the test-only accounting helper"
-)]
 pub(super) struct StoreAccounting {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub retained_rows: u32,
     pub raw_live_rows: u32,
     pub raw_dead_rows: u32,
@@ -369,6 +363,7 @@ pub(super) struct StoreAccounting {
     /// `Option<TextProjection>` slot × deque capacity. Present on raw/off
     /// chunks too; already included in `chunks_container_bytes`, not added
     /// again to `known_bytes_total`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub text_proj_option_overhead_bytes: u64,
     pub chunks_container_bytes: u64,
     pub open_cells_bytes: u64,
@@ -379,6 +374,21 @@ pub(super) struct StoreAccounting {
     pub arc_vec_objects: usize,
     pub arc_backing_bytes_shared: u64,
     pub known_bytes_total: u64,
+}
+
+impl StoreAccounting {
+    pub(crate) fn to_pack_stats(self, chunks_packed: usize) -> crate::PackStats {
+        crate::PackStats {
+            chunks_packed,
+            cold_chunks: self.cold_chunks,
+            packed_chunks: self.packed_chunks,
+            raw_chunks: self.raw_chunks,
+            cold_rows: self.cold_rows as usize,
+            raw_rows: (self.raw_live_rows + self.raw_dead_rows) as usize,
+            cold_body_bytes: usize::try_from(self.cold_body_bytes).unwrap_or(usize::MAX),
+            raw_cells_bytes: usize::try_from(self.raw_cells_bytes).unwrap_or(usize::MAX),
+        }
+    }
 }
 
 mod store;

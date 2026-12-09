@@ -90,8 +90,86 @@ pub(super) fn leading_utf8_run(hay: &[u8]) -> &str {
     std::str::from_utf8(&hay[..end]).unwrap_or_default()
 }
 
-pub(super) fn find_osc_end(hay: &[u8]) -> Option<usize> {
-    memchr::memchr2(0x07, 0x1B, hay)
+/// Whether the byte `0x9C` at `hay[pos]` is a continuation byte of a UTF-8
+/// sequence (final: `Ü` = C3 9C, `东` = E4 B8 9C; interior: `✓` = E2 9C 93,
+/// U+1C000 = F0 9C 80 80) rather than an 8-bit ST. The preceding bytes must be
+/// a lead plus continuations that RFC 3629 allows to be followed by `0x9C`.
+/// `prior` is the payload already consumed before `hay`, so a sequence split
+/// across feeds is recognised too.
+pub(super) fn is_utf8_tail_9c(prior: &[u8], hay: &[u8], pos: usize) -> bool {
+    let back = |d: usize| -> Option<u8> {
+        if d <= pos {
+            Some(hay[pos - d])
+        } else {
+            prior.len().checked_sub(d - pos).map(|i| prior[i])
+        }
+    };
+    for k in 0..=2usize {
+        let Some(lead) = back(k + 1) else {
+            return false;
+        };
+        let (len, lo, hi) = match lead {
+            0xC2..=0xDF => (2, 0x80, 0xBF),
+            0xE0 => (3, 0xA0, 0xBF),
+            0xED => (3, 0x80, 0x9F),
+            0xE1..=0xEF => (3, 0x80, 0xBF),
+            0xF0 => (4, 0x90, 0xBF),
+            0xF4 => (4, 0x80, 0x8F),
+            0xF1..=0xF3 => (4, 0x80, 0xBF),
+            // Another continuation byte: keep looking back for the lead.
+            0x80..=0xBF => continue,
+            _ => return false,
+        };
+        // `0x9C` is byte k+2 of the sequence, which must be at least that long.
+        let second = if k == 0 { 0x9C } else { back(k).unwrap_or(0) };
+        return len >= k + 2 && (lo..=hi).contains(&second);
+    }
+    false
+}
+
+/// First terminator of an OSC (`bel`), APC, DCS, PM or SOS string in `hay`:
+/// BEL (OSC only), `ESC`, or an 8-bit ST (`0x9C`) that is not part of a UTF-8
+/// sequence. `prior` is the payload accumulated before `hay`.
+pub(super) fn find_string_end(prior: &[u8], hay: &[u8], bel: bool) -> Option<usize> {
+    let mut from = 0;
+    loop {
+        let rest = &hay[from..];
+        let rel = if bel {
+            memchr::memchr3(0x07, 0x1B, 0x9C, rest)
+        } else {
+            memchr::memchr2(0x1B, 0x9C, rest)
+        }?;
+        let pos = from + rel;
+        if hay[pos] != 0x9C || !is_utf8_tail_9c(prior, hay, pos) {
+            return Some(pos);
+        }
+        from = pos + 1;
+    }
+}
+
+/// First CAN, SUB, ESC or 8-bit ST (not a UTF-8 tail) in an ignored string.
+pub(super) fn find_ignore_end(tail: &[u8; 3], hay: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(rel) = hay[from..]
+        .iter()
+        .position(|&b| matches!(b, 0x18 | 0x1A | 0x1B | 0x9C))
+    {
+        let pos = from + rel;
+        if hay[pos] != 0x9C || !is_utf8_tail_9c(tail, hay, pos) {
+            return Some(pos);
+        }
+        from = pos + 1;
+    }
+    None
+}
+
+/// The last three bytes of `tail ++ hay`.
+pub(super) fn next_tail(tail: [u8; 3], hay: &[u8]) -> [u8; 3] {
+    let mut out = tail;
+    for &b in &hay[hay.len().saturating_sub(3)..] {
+        out = [out[1], out[2], b];
+    }
+    out
 }
 
 pub(super) fn is_sync_update(params: &[i32], inter: &[u8], action: u8) -> bool {

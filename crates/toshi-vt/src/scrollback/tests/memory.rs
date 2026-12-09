@@ -513,3 +513,92 @@ fn ml3_styled_blank_tail_not_trimmed() {
     assert_eq!(row.cells.len(), 20, "styled blank tail must not trim");
     assert_eq!(row.text(0..5), "abc  ", "trailing blanks preserved");
 }
+
+/// 50,000+ rows compress to cold LZ4 chunks and round-trip losslessly
+/// through the export/viewport readers. Raw captures taken before packing
+/// are compared against the same windows after packing.
+#[test]
+fn lz4_cold_history_50k_round_trips_losslessly() {
+    let mut g = Scrollback::new(100, 32, 200_000);
+    ml3_feed(&mut g, 50_000, 40);
+
+    let raw_bytes_before = g.history_accounting().raw_cells_bytes;
+    assert!(raw_bytes_before > 0, "freshly sealed chunks are raw");
+
+    let tail_before: Vec<String> = g
+        .tail_lines(48_000, 16, 1 << 20)
+        .expect("tail before pack")
+        .lines
+        .iter()
+        .map(|l| l.text.clone())
+        .collect();
+    assert_eq!(tail_before.len(), 16, "deep tail window before pack");
+    let search_before: Vec<(u64, String, bool)> = g
+        .search_rows(0, 1024)
+        .expect("search_rows before pack")
+        .rows
+        .iter()
+        .map(|r| (r.global, r.text.clone(), r.wrapped))
+        .collect();
+    assert!(!search_before.is_empty(), "search window before pack");
+
+    let (packed, cold, _no_win) = pack_all(&mut g);
+    assert!(packed > 0, "history must pack");
+    assert!(cold > 0, "pack_all must produce cold chunks");
+
+    let acct = g.history_accounting();
+    let stats = acct.to_pack_stats(packed);
+    assert_eq!(stats.chunks_packed, packed);
+    assert!(stats.cold_chunks > 0, "cold_chunks must be > 0: {stats:?}");
+    assert_eq!(stats.cold_chunks, acct.cold_chunks);
+    assert_eq!(stats.packed_chunks, acct.packed_chunks);
+    assert_eq!(stats.raw_chunks, acct.raw_chunks);
+    assert!(stats.cold_rows > 0, "cold_rows must be > 0");
+    assert_eq!(stats.cold_rows, acct.cold_rows as usize);
+    assert_eq!(
+        stats.raw_rows,
+        (acct.raw_live_rows + acct.raw_dead_rows) as usize
+    );
+    assert_eq!(stats.cold_body_bytes, acct.cold_body_bytes as usize);
+    assert_eq!(stats.raw_cells_bytes, acct.raw_cells_bytes as usize);
+    assert!(stats.cold_body_bytes > 0);
+    assert!(
+        (stats.cold_body_bytes as u64) * 2 < raw_bytes_before,
+        "cold body {} must be < half of raw cells {}",
+        stats.cold_body_bytes,
+        raw_bytes_before
+    );
+
+    let tail_after: Vec<String> = g
+        .tail_lines(48_000, 16, 1 << 20)
+        .expect("tail after pack")
+        .lines
+        .iter()
+        .map(|l| l.text.clone())
+        .collect();
+    assert_eq!(tail_after, tail_before, "tail_lines must round-trip cold");
+
+    let search_after: Vec<(u64, String, bool)> = g
+        .search_rows(0, 1024)
+        .expect("search_rows after pack")
+        .rows
+        .iter()
+        .map(|r| (r.global, r.text.clone(), r.wrapped))
+        .collect();
+    assert_eq!(
+        search_after, search_before,
+        "search_rows must round-trip cold"
+    );
+
+    g.scroll_view(i32::MAX);
+    let mut snap = FrameSnapshot::empty(100, 32);
+    g.snapshot_viewport(&mut snap);
+    for r in 0..32u16 {
+        let text: String = (0..100u16).map(|c| snap.cell(c, r).glyph()).collect();
+        assert_eq!(
+            text.trim_end(),
+            ml2_line(r as usize),
+            "snapshot row {r} must round-trip cold"
+        );
+    }
+}

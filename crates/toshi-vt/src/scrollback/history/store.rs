@@ -61,7 +61,7 @@ impl HistoryStore {
         self.len == 0
     }
 
-    #[allow(dead_code, reason = "called only from the cfg(test) lib.rs tests")]
+    #[cfg(test)]
     pub(crate) fn chunk_kinds(&self) -> (usize, usize, usize) {
         let mut raw = 0;
         let mut packed = 0;
@@ -171,6 +171,68 @@ impl HistoryStore {
             return true;
         }
         false
+    }
+
+    /// Pop up to `count` newest rows, returned oldest-first. Rows come from
+    /// the open tail first, then from the back of the chunk list; only the
+    /// newest chunk(s) actually reached are decoded, and a partially consumed
+    /// chunk keeps its serial with a raw remainder (repackable later). Older
+    /// packed/cold chunks are never drained or unpacked. Global ids of the
+    /// popped rows are released (`next_global` steps back) so chunk ranges
+    /// stay contiguous; `epoch` is bumped so in-flight pack results go stale.
+    pub(crate) fn pop_tail_rows(&mut self, count: usize) -> Vec<Row> {
+        let count = count.min(self.len as usize);
+        if count == 0 {
+            return Vec::new();
+        }
+        // Collected newest-first, reversed once at the end.
+        let mut out: Vec<Row> = Vec::with_capacity(count);
+        while out.len() < count {
+            let Some(row) = self.open.pop_back() else {
+                break;
+            };
+            self.open_upper_bytes = self
+                .open_upper_bytes
+                .saturating_sub(chunk::row_upper_blob_bytes(&row) + chunk::DIR_ENTRY_BYTES);
+            self.open_cells = self.open_cells.saturating_sub(row.cells.len());
+            out.push(row);
+        }
+        let mut scratch: Option<Scratch> = None;
+        while out.len() < count {
+            let Some(chunk) = self.chunks.pop_back() else {
+                break;
+            };
+            if self.inflight == Some(chunk.serial) {
+                self.inflight = None;
+            }
+            let serial = chunk.serial;
+            let first_global = chunk.first_global + chunk.skip as u64;
+            let packable = chunk.packable;
+            let packable_hint = chunk.packable_hint;
+            let mut rows =
+                take_chunk_rows(chunk, scratch.get_or_insert_with(Scratch::new), self.caps);
+            let take = (count - out.len()).min(rows.len());
+            let keep = rows.len() - take;
+            out.extend(rows.drain(keep..).rev());
+            if keep > 0 {
+                self.chunks.push_back(Chunk {
+                    serial,
+                    first_global,
+                    rows: keep as u32,
+                    skip: 0,
+                    packable,
+                    packable_hint,
+                    body: ChunkBody::Raw(Arc::new(rows)),
+                    text: None,
+                });
+            }
+        }
+        let popped = out.len();
+        self.len -= popped as u32;
+        self.next_global -= popped as u64;
+        self.epoch += 1;
+        out.reverse();
+        out
     }
 
     /// Iterate `[start, end)` rows in order. Raw bodies borrow; packed/cold
@@ -326,10 +388,7 @@ impl HistoryStore {
 
     /// Two-phase packing, phase 1 (under the lock): freeze one bounded raw
     /// chunk that is fully outside `hot` into an owned immutable job.
-    #[allow(
-        dead_code,
-        reason = "convenience wrapper over begin_pack_bounded, called only from the cfg(test) lib.rs tests"
-    )]
+    #[cfg(test)]
     pub(crate) fn begin_pack(
         &mut self,
         hot: std::ops::Range<u32>,
@@ -436,7 +495,6 @@ impl HistoryStore {
     }
 
     /// Clear the in-flight marker for `serial`.
-    #[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
     pub(crate) fn clear_inflight(&mut self, serial: u64) {
         if self.inflight == Some(serial) {
             self.inflight = None;
@@ -454,7 +512,6 @@ impl HistoryStore {
     /// chunk. On rejection the whole `Packed` (candidate ownership) is handed
     /// back to the caller so it can be destroyed off-lock; on success the
     /// previous raw backing is returned for the same reason.
-    #[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
     #[allow(clippy::result_large_err, reason = "Err returns rejected Packed")]
     pub(crate) fn commit_packed(
         &mut self,
@@ -533,10 +590,6 @@ impl HistoryStore {
     /// - per-read decode scratch is transient and not retained storage.
     ///
     /// Logical rows are split into raw live/dead, packed and cold.
-    #[allow(
-        dead_code,
-        reason = "called only by the test-only history_accounting helper in lib.rs"
-    )]
     pub(crate) fn accounting(&self) -> StoreAccounting {
         let mut a = StoreAccounting {
             retained_rows: self.len_u32(),

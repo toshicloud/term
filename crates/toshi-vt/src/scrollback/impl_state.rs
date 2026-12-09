@@ -73,9 +73,9 @@ impl Scrollback {
             dirty_tracker: DirtyTracker::new(rows),
             ring: 0,
             cwd: String::new(),
-            replies: Vec::new(),
-            notifications: Vec::new(),
-            host_events: Vec::new(),
+            replies: BoundedReplies::default(),
+            notifications: BoundedQueue::default(),
+            host_events: BoundedQueue::default(),
             prompt_marks: Vec::new(),
             graphics: GraphicsStore::default(),
             keyboard: Default::default(),
@@ -83,7 +83,10 @@ impl Scrollback {
             base_palette: crate::Palette::default(),
             colors: None,
             clipboard_policy: crate::ClipboardPolicy::default(),
-            effects: Vec::new(),
+            effects: BoundedQueue::default(),
+            agent_status: None,
+            agent_status_events: BoundedQueue::default(),
+            auto_pack_cold: true,
             hyperlink: None,
             progress: None,
             lnm: false,
@@ -259,8 +262,62 @@ impl Scrollback {
         for _ in 0..evicted {
             self.discard_history_anchor();
         }
+        // Count every row ever committed (base + retained) so a full,
+        // evicting history still triggers only once per 256 rows.
+        let committed = self.history.base_global() + self.history.len() as u64;
+        if self.auto_pack_cold
+            && self.history.len() > AUTO_PACK_HOT_TAIL_ROWS as usize
+            && committed.is_multiple_of(AUTO_PACK_EVERY_ROWS)
+        {
+            let hot = self.cold_hot_range(AUTO_PACK_HOT_TAIL_ROWS);
+            self.pack_cold_chunks(hot, 1);
+        }
     }
 
+    /// Chunk caps for history packing (same as the store's construction caps).
+    pub(super) fn chunk_caps(&self) -> ChunkCaps {
+        ChunkCaps::default()
+    }
+
+    /// Hot history range kept raw: the history rows under the viewport plus
+    /// the last `tail` rows.
+    pub(super) fn cold_hot_range(&self, tail: u32) -> std::ops::Range<u32> {
+        let len = self.history.len_u32();
+        let mut start = len.saturating_sub(tail);
+        if !self.in_alt {
+            start = start.min(self.view_start());
+        }
+        start..len
+    }
+
+    /// Packs up to `max_chunks` raw history chunks outside `hot`. Returns
+    /// the number of chunks committed as packed/cold.
+    pub(super) fn pack_cold_chunks(
+        &mut self,
+        hot: std::ops::Range<u32>,
+        max_chunks: usize,
+    ) -> usize {
+        let mut packed_count = 0;
+        while packed_count < max_chunks {
+            let caps = self.chunk_caps();
+            match self.history.begin_pack_bounded(
+                hot.clone(),
+                self.cols,
+                caps,
+                AUTO_PACK_MAX_INSPECT,
+            ) {
+                history::PackAsk::Job(job) => {
+                    let packed = history::pack_job(job);
+                    if self.history.commit_packed(packed, hot.clone()).is_ok() {
+                        packed_count += 1;
+                    }
+                }
+                history::PackAsk::Pending => {}
+                history::PackAsk::None => break,
+            }
+        }
+        packed_count
+    }
     pub(super) fn push_history_row(&mut self, row: Row) {
         self.commit_history_row(row);
         self.retain_scrolled_view_after_history_push();
@@ -400,6 +457,34 @@ impl Scrollback {
             }
             self.alt.truncate(self.rows as usize);
         }
+    }
+
+    /// CUU: stop at the top margin when starting inside the scroll region
+    /// (DECOM on or off); otherwise stop at the top of the screen.
+    pub(super) fn cursor_up(&mut self, n: u16) {
+        let row = self.cursor.row;
+        let top = if row >= self.scroll_top && row <= self.scroll_bottom {
+            self.scroll_top
+        } else {
+            0
+        };
+        self.cursor.row = row.saturating_sub(n).max(top);
+        self.wrap_pending = false;
+        self.clamp_cursor();
+    }
+
+    /// CUD: stop at the bottom margin when starting inside the scroll region
+    /// (DECOM on or off); otherwise stop at the bottom of the screen.
+    pub(super) fn cursor_down(&mut self, n: u16) {
+        let row = self.cursor.row;
+        let bottom = if row >= self.scroll_top && row <= self.scroll_bottom {
+            self.scroll_bottom
+        } else {
+            self.rows.saturating_sub(1)
+        };
+        self.cursor.row = row.saturating_add(n).min(bottom);
+        self.wrap_pending = false;
+        self.clamp_cursor();
     }
 
     pub(super) fn clamp_cursor(&mut self) {

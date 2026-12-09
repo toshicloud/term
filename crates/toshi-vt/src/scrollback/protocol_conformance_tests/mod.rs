@@ -523,3 +523,106 @@ fn private_s_and_r_do_not_touch_cursor_or_margins() {
 // ---------------------------------------------------------------------------
 
 mod dirty;
+
+// ---------------------------------------------------------------------------
+// Stage 0B: SCORC, CUU/CUD margins, DA3, DECXCPR, OSC 7501 wire order
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bare_csi_u_restores_cursor_and_kitty_arms_still_work() {
+    let mut sb = Scrollback::new(20, 10, 0);
+    feed(&mut sb, b"\x1b[4;6H\x1b7\x1b[9;2H\x1b[u");
+    assert_eq!((sb.cursor().row, sb.cursor().col), (3, 5), "SCORC");
+    feed(&mut sb, b"\x1b[>5u\x1b[?u");
+    assert_eq!(replies(&mut sb), vec!["\x1b[?5u".to_string()]);
+    feed(&mut sb, b"\x1b[<u\x1b[?u");
+    assert_eq!(replies(&mut sb), vec!["\x1b[?0u".to_string()]);
+    feed(&mut sb, b"\x1b[=3;1u\x1b[?u");
+    assert_eq!(replies(&mut sb), vec!["\x1b[?3u".to_string()]);
+}
+
+#[test]
+fn cuu_cud_respect_decstbm_without_decom() {
+    let mut sb = Scrollback::new(10, 10, 0);
+    // Margins rows 3..=7 (0-based 2..=6); DECOM stays off.
+    feed(&mut sb, b"\x1b[3;7r");
+    feed(&mut sb, b"\x1b[5;4H\x1b[20A");
+    assert_eq!(
+        (sb.cursor().row, sb.cursor().col),
+        (2, 3),
+        "CUU stops at top margin"
+    );
+    feed(&mut sb, b"\x1b[20B");
+    assert_eq!(
+        (sb.cursor().row, sb.cursor().col),
+        (6, 3),
+        "CUD stops at bottom margin"
+    );
+    // Outside the region: bounded by the screen only.
+    feed(&mut sb, b"\x1b[2;1H\x1b[20A");
+    assert_eq!(sb.cursor().row, 0);
+    feed(&mut sb, b"\x1b[2;1H\x1b[20B");
+    assert_eq!(sb.cursor().row, 9, "CUD from above the region");
+    feed(&mut sb, b"\x1b[9;1H\x1b[20B");
+    assert_eq!(sb.cursor().row, 9);
+    feed(&mut sb, b"\x1b[9;1H\x1b[20A");
+    assert_eq!(sb.cursor().row, 0, "CUU from below the region");
+    // DECOM on still clamps to the region.
+    feed(&mut sb, b"\x1b[?6h\x1b[20A");
+    assert_eq!(sb.cursor().row, 2);
+    feed(&mut sb, b"\x1b[20B");
+    assert_eq!(sb.cursor().row, 6);
+}
+
+#[test]
+fn da3_reports_unit_id() {
+    let mut sb = Scrollback::new(10, 3, 0);
+    feed(&mut sb, b"\x1b[=c\x1b[>c\x1b[c");
+    assert_eq!(
+        replies(&mut sb),
+        vec![
+            "\x1bP!|00000000\x1b\\".to_string(),
+            "\x1b[>0;10;1c".to_string(),
+            "\x1b[?62;1;6;22c".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn decxcpr_includes_private_marker() {
+    let mut sb = Scrollback::new(20, 10, 0);
+    feed(&mut sb, b"\x1b[3;5H\x1b[?6n\x1b[6n");
+    assert_eq!(
+        replies(&mut sb),
+        vec!["\x1b[?3;5R".to_string(), "\x1b[3;5R".to_string()]
+    );
+}
+
+#[test]
+fn osc_7501_query_replies_in_wire_order_with_matching_terminator() {
+    let mut sb = Scrollback::new(20, 3, 0);
+    feed(&mut sb, b"\x1b[5n\x1b]7501;?\x07\x1b[6n");
+    assert_eq!(
+        replies(&mut sb),
+        vec![
+            "\x1b[0n".to_string(),
+            "\x1b]7501;none\x07".to_string(),
+            "\x1b[1;1R".to_string(),
+        ]
+    );
+    feed(
+        &mut sb,
+        b"\x1b]7501;working;compiling\x1b\\\x1b]7501;?\x1b\\",
+    );
+    assert_eq!(
+        replies(&mut sb),
+        vec!["\x1b]7501;state=working;msg=compiling\x1b\\".to_string()]
+    );
+    let events = sb.take_agent_status_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].previous, None);
+    assert_eq!(
+        events[0].current.as_ref().map(|s| s.state),
+        Some(crate::AgentState::Working)
+    );
+}

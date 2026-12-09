@@ -195,3 +195,185 @@ fn mode_2031_reports_and_dsr_996_queries_color_scheme() {
     g.csi(&[2031], b"?", b'l');
     assert_eq!(g.set_color_scheme_dark(true), None);
 }
+
+// ---------------------------------------------------------------------------
+// Stage 0B: RIS graphics policy, bounded side channels, OSC 7501, cold packing
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ris_preserves_graphics_policy() {
+    let mut g = Scrollback::new(10, 3, 20);
+    let policy = GraphicsPolicy {
+        allow_file_transmission: true,
+        max_bytes: 0,
+        max_placements: 3,
+        max_animation_frames: 2,
+    };
+    g.set_graphics_policy(policy.clone());
+    g.esc(&[], b'c');
+    assert_eq!(g.graphics_policy(), &policy);
+}
+
+#[test]
+fn bounded_replies_cap_count_and_bytes_in_order() {
+    let mut g = Scrollback::new(10, 3, 20);
+    for _ in 0..100 {
+        g.csi(&[5], &[], b'n');
+    }
+    assert_eq!(g.replies.len(), MAX_REPLIES);
+    assert_eq!(g.take_replies().len(), MAX_REPLIES);
+    assert!(g.replies.is_empty());
+
+    let mut q = BoundedReplies::default();
+    for i in 0..10u8 {
+        q.push(vec![i; 8 * 1024]);
+    }
+    q.push(vec![0xFF]);
+    let got = q.take();
+    assert_eq!(got.len(), 8, "64 KiB total");
+    assert!(got.iter().enumerate().all(|(i, r)| r[0] == i as u8));
+    // The byte budget resets on drain.
+    q.extend([vec![1; MAX_REPLY_BYTES]]);
+    assert_eq!(q.len(), 1);
+}
+
+#[test]
+fn bounded_side_channels_drop_oldest() {
+    let mut g = Scrollback::new(10, 3, 20);
+    for i in 0..200 {
+        g.osc(format!("9;n{i}").as_bytes());
+        g.effects.push(crate::TerminalEffect::ClipboardWrite {
+            selection: "c".into(),
+            text: i.to_string(),
+        });
+        g.host_events.push(crate::HostEvent::TabSpawned { id: i });
+        let state = if i % 2 == 0 { "working" } else { "idle" };
+        g.osc(format!("7501;{state}").as_bytes());
+    }
+    let notes = g.take_notifications();
+    assert_eq!(notes.len(), MAX_SIDE_EVENTS);
+    assert_eq!(notes[0].1, "n72");
+    assert_eq!(notes[MAX_SIDE_EVENTS - 1].1, "n199");
+    assert_eq!(g.take_effects().len(), MAX_SIDE_EVENTS);
+    let hosts = g.take_host_events();
+    assert_eq!(hosts.len(), MAX_SIDE_EVENTS);
+    assert!(matches!(hosts[0], crate::HostEvent::TabSpawned { id: 72 }));
+    assert_eq!(g.agent_status_events.len(), MAX_SIDE_EVENTS);
+    assert_eq!(g.take_agent_status_events().len(), MAX_SIDE_EVENTS);
+    assert!(g.notifications.is_empty() && g.agent_status_events.is_empty());
+}
+
+#[test]
+fn title_and_cwd_are_capped_on_char_boundary() {
+    let mut g = Scrollback::new(10, 3, 20);
+    let long = format!("a{}", "\u{e9}".repeat(5000));
+    g.osc(format!("2;{long}").as_bytes());
+    assert_eq!(g.title().len(), MAX_TITLE_BYTES - 1);
+    assert!(long.starts_with(g.title()));
+    // "/" + 2-byte chars: the 4096-byte cut lands mid-char.
+    g.osc(format!("7;file:///{}", "\u{e9}".repeat(3000)).as_bytes());
+    assert_eq!(g.cwd().len(), MAX_CWD_BYTES - 1);
+    assert!(g.cwd().starts_with("/\u{e9}"));
+    g.osc(b"0;short");
+    assert_eq!(g.title(), "short");
+}
+
+#[test]
+fn osc_7501_tracks_transitions_and_suppresses_duplicates() {
+    use crate::{AgentState, Osc7501Event};
+    let mut g = Scrollback::new(10, 3, 20);
+    assert_eq!(g.agent_status(), None);
+    g.osc(b"7501;working;building");
+    let working = g.agent_status().cloned().expect("status");
+    assert_eq!(working.state, AgentState::Working);
+    assert_eq!(working.message.as_deref(), Some("building"));
+    g.osc(b"7501;working;building");
+    g.osc(b"7501;bogus-state");
+    g.osc(b"7501;state=blocked;msg=approve?");
+    let blocked = g.agent_status().cloned().expect("status");
+    assert_eq!(blocked.state, AgentState::Blocked);
+    g.osc(b"7501");
+    g.osc(b"7501;clear");
+    assert_eq!(g.agent_status(), None);
+    let events = g.take_agent_status_events();
+    let pairs: Vec<_> = events
+        .iter()
+        .map(|e: &Osc7501Event| (e.previous.clone(), e.current.clone()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            (None, Some(working.clone())),
+            (Some(working), Some(blocked.clone())),
+            (Some(blocked), None),
+        ]
+    );
+
+    // Query replies follow the OSC terminator.
+    g.osc_terminated(b"7501;?", true);
+    g.osc(b"7501;done");
+    g.osc_terminated(b"7501;?", false);
+    assert_eq!(
+        g.take_replies(),
+        vec![
+            b"\x1b]7501;none\x07".to_vec(),
+            b"\x1b]7501;state=done\x1b\\".to_vec(),
+        ]
+    );
+
+    // RIS clears the status without emitting a stale event.
+    g.take_agent_status_events();
+    g.esc(&[], b'c');
+    assert_eq!(g.agent_status(), None);
+    assert!(g.take_agent_status_events().is_empty());
+}
+
+fn feed_numbered_rows(g: &mut Scrollback, n: usize) {
+    for i in 0..n {
+        g.print_utf8_run(&format!("row {i:06} lorem ipsum dolor sit amet"));
+        g.carriage_return();
+        g.line_feed();
+    }
+}
+
+#[test]
+fn pack_cold_history_and_compact_cold_are_lossless() {
+    let mut g = Scrollback::new(80, 24, 100_000);
+    g.set_auto_pack_cold(false);
+    assert!(!g.auto_pack_cold());
+    feed_numbered_rows(&mut g, 3000);
+    let before = g.history_text();
+    let first = g.pack_cold_history(1);
+    assert_eq!(first.chunks_packed, 1);
+    let rest = g.pack_cold_history(usize::MAX);
+    assert!(rest.chunks_packed > 0);
+    assert!(rest.cold_chunks + rest.packed_chunks > 1);
+    assert!(rest.raw_rows > 0, "hot tail stays raw");
+    assert_eq!(g.history_text(), before);
+    let again = g.compact_cold();
+    assert_eq!(g.history_text(), before);
+    assert!(again.cold_chunks + again.packed_chunks >= rest.cold_chunks + rest.packed_chunks);
+}
+
+#[test]
+fn auto_pack_cold_only_packs_beyond_the_hot_tail() {
+    let mut off = Scrollback::new(80, 24, 100_000);
+    off.set_auto_pack_cold(false);
+    let mut on = Scrollback::new(80, 24, 100_000);
+    assert!(on.auto_pack_cold());
+    feed_numbered_rows(&mut off, 4000);
+    feed_numbered_rows(&mut on, 4000);
+    let small = on.history_accounting();
+    assert_eq!(
+        small.cold_chunks + small.packed_chunks,
+        0,
+        "small history untouched"
+    );
+    feed_numbered_rows(&mut off, 4000);
+    feed_numbered_rows(&mut on, 4000);
+    let a_on = on.history_accounting();
+    let a_off = off.history_accounting();
+    assert_eq!(a_off.cold_chunks + a_off.packed_chunks, 0);
+    assert!(a_on.cold_chunks + a_on.packed_chunks > 0);
+    assert_eq!(on.history_text(), off.history_text());
+}
