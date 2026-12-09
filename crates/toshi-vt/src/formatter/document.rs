@@ -62,7 +62,7 @@ pub(super) struct FormatDoc<'a> {
     pub(super) overrides: Option<&'a ColorOverrides>,
 }
 
-fn doc_from_frame(frame: &FrameSnapshot) -> FormatDoc<'_> {
+pub(super) fn doc_from_frame(frame: &FrameSnapshot) -> FormatDoc<'_> {
     let cols = usize::from(frame.cols);
     let rows = usize::from(frame.rows);
     let mut texts: Vec<Option<Cow<'_, str>>> = vec![None; cols * rows];
@@ -132,7 +132,7 @@ fn doc_from_frame(frame: &FrameSnapshot) -> FormatDoc<'_> {
 
 /// Builds the document for every retained row: history, screen and reflow
 /// tail, with the same per-cell styling the viewport carries.
-fn doc_from_all(scrollback: &Scrollback) -> FormatDoc<'_> {
+pub(super) fn doc_from_all(scrollback: &Scrollback) -> FormatDoc<'_> {
     let mut rows: Vec<FormatRow<'_>> = Vec::new();
     let mut links: Vec<FormatLink<'_>> = Vec::new();
     scrollback.for_each_all_rows(&mut |view| {

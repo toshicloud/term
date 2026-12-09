@@ -1,6 +1,7 @@
 //! Formatter output tests.
 
 use super::html::{hex, is_safe_href, pre_open};
+use super::sanitize;
 use super::*;
 use crate::cell::Rgb;
 use crate::palette::Palette;
@@ -264,4 +265,398 @@ fn all_scope_without_trim_is_verbatim_history_text() {
         },
     );
     assert_eq!(got, sb.history_text());
+}
+
+// ---------------------------------------------------------------------------
+// Sanitized plain text
+// ---------------------------------------------------------------------------
+
+fn sanitized(sb: &Scrollback) -> (String, SanitizationReport) {
+    format_plain_sanitized(sb, FormatScope::Viewport, &PlainFormatOptions::new())
+}
+
+fn sanitized_with(sb: &Scrollback, opts: &PlainFormatOptions) -> (String, SanitizationReport) {
+    format_plain_sanitized(sb, FormatScope::Viewport, opts)
+}
+
+fn clean(text: &str) -> (String, SanitizationReport) {
+    let mut out = String::new();
+    let mut report = SanitizationReport::default();
+    sanitize::sanitize_text(text, &PlainFormatOptions::new(), &mut report, &mut out);
+    (out, report)
+}
+
+fn gap(n: usize) -> String {
+    " ".repeat(n)
+}
+
+#[test]
+fn sanitize_defaults_and_builders() {
+    let o = PlainFormatOptions::new();
+    assert_eq!(o, PlainFormatOptions::default());
+    assert!(o.trim_trailing_spaces && o.strip_hidden && o.strip_invisible_unicode);
+    assert!(o.strip_hyperlinks);
+    assert_eq!(o.min_contrast_ratio, 1.5);
+    assert_eq!(o.max_combining_per_cell, 4);
+    assert!(o.palette.is_none() && o.default_fg.is_none() && o.default_bg.is_none());
+
+    let built = PlainFormatOptions::new()
+        .with_trim_trailing_spaces(false)
+        .with_strip_hidden(false)
+        .with_min_contrast_ratio(3.0)
+        .with_palette(Palette::default())
+        .with_default_colors(Rgb::BLACK, Rgb::WHITE)
+        .with_strip_invisible_unicode(false)
+        .with_max_combining_per_cell(2)
+        .with_strip_hyperlinks(false);
+    assert!(!built.trim_trailing_spaces && !built.strip_hidden);
+    assert_eq!(built.min_contrast_ratio, 3.0);
+    assert_eq!(built.default_fg, Some(Rgb::BLACK));
+    assert_eq!(built.default_bg, Some(Rgb::WHITE));
+    assert!(!built.strip_invisible_unicode && !built.strip_hyperlinks);
+    assert_eq!(built.max_combining_per_cell, 2);
+    assert_eq!(built, built.clone());
+
+    // Manual `PartialEq` compares palette contents.
+    let a = PlainFormatOptions::new().with_palette(Palette::default());
+    let mut other = Palette::default();
+    other.ansi[3] = Rgb::new(1, 2, 3);
+    assert_eq!(
+        a,
+        PlainFormatOptions::new().with_palette(Palette::default())
+    );
+    assert_ne!(a, PlainFormatOptions::new().with_palette(other));
+    assert_ne!(a, PlainFormatOptions::new());
+}
+
+#[test]
+fn sanitize_report_totals() {
+    let mut r = SanitizationReport::default();
+    assert!(!r.had_stealth_content());
+    assert_eq!(r.total_stripped(), 0);
+    r.hyperlinks_stripped = 1;
+    assert!(r.had_stealth_content(), "links alone count as stealth");
+    r.hidden_cells_stripped = 2;
+    r.combining_marks_trimmed = 3;
+    assert_eq!(r.total_stripped(), 6);
+}
+
+#[test]
+fn sanitize_wcag_contrast_math() {
+    assert!((sanitize::contrast_ratio(Rgb::BLACK, Rgb::WHITE) - 21.0).abs() < 1e-9);
+    assert!((sanitize::contrast_ratio(Rgb::WHITE, Rgb::WHITE) - 1.0).abs() < 1e-9);
+    assert!(sanitize::relative_luminance(Rgb::BLACK).abs() < 1e-12);
+    assert!((sanitize::relative_luminance(Rgb::WHITE) - 1.0).abs() < 1e-9);
+    // ANSI 0 on tokyo-night is exactly the default background.
+    let pal = Palette::default();
+    assert!((sanitize::contrast_ratio(pal.ansi[0], pal.bg) - 1.0).abs() < 1e-9);
+    // Default ANSI yellow stays readable on pure white (light theme).
+    assert!(sanitize::contrast_ratio(pal.ansi[3], Rgb::WHITE) > 1.5);
+}
+
+#[test]
+fn sanitize_strips_white_on_white() {
+    // Readable on the dark default theme, invisible on a light theme.
+    let sb = term(30, 1, b"ok \x1b[38;5;231;49msecret\x1b[0m done");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("ok {} done", gap(6)));
+    assert_eq!(report.low_contrast_cells_stripped, 6);
+    assert!(report.had_stealth_content());
+
+    // Explicit near-identical truecolor pair.
+    let sb = term(
+        30,
+        1,
+        b"ok \x1b[38;2;250;250;250;48;2;255;255;255mhidden\x1b[0m",
+    );
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "ok");
+    assert_eq!(report.low_contrast_cells_stripped, 6);
+}
+
+#[test]
+fn sanitize_strips_black_on_black() {
+    let sb = term(30, 1, b"a \x1b[38;5;16;49mxyz\x1b[0m b");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("a {} b", gap(3)));
+    assert_eq!(report.low_contrast_cells_stripped, 3);
+
+    // ANSI 0 equals the tokyo-night default background (ratio 1.0).
+    let sb = term(30, 1, b"a \x1b[30;49mxyz\x1b[0m b");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("a {} b", gap(3)));
+    assert_eq!(report.low_contrast_cells_stripped, 3);
+}
+
+#[test]
+fn sanitize_strips_sgr8_hidden_text() {
+    let sb = term(30, 1, b"a \x1b[8msecret\x1b[28m b");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("a {} b", gap(6)));
+    assert_eq!(report.hidden_cells_stripped, 6);
+    assert_eq!(report.low_contrast_cells_stripped, 0);
+
+    let keep = PlainFormatOptions::new().with_strip_hidden(false);
+    let (text, report) = sanitized_with(&sb, &keep);
+    assert_eq!(text, "a secret b");
+    assert!(!report.had_stealth_content());
+}
+
+#[test]
+fn sanitize_sgr7_inverse_resolves_swapped_colors() {
+    // Inverse of ANSI-0 fg on the default bg: both sides are #1a1b26.
+    let sb = term(30, 1, b"a \x1b[7;30mxyz\x1b[0m b");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("a {} b", gap(3)));
+    assert_eq!(report.low_contrast_cells_stripped, 3);
+
+    // Inverse white-on-white.
+    let sb = term(30, 1, b"\x1b[7;38;5;231;48;5;231mzz\x1b[0m!");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, format!("{}!", gap(2)));
+    assert_eq!(report.low_contrast_cells_stripped, 2);
+
+    // Harmless twin: plain reverse video stays.
+    let sb = term(30, 1, b"\x1b[7mvisible\x1b[27m text");
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "visible text");
+    assert!(!report.had_stealth_content());
+}
+
+#[test]
+fn sanitize_configured_dark_and_light_themes() {
+    let white = term(30, 1, b"\x1b[38;5;231mwhite\x1b[0m");
+    let black = term(30, 1, b"\x1b[38;5;16mblack\x1b[0m");
+    let pal = Palette::default();
+    let dark = PlainFormatOptions::new().with_default_colors(pal.fg, pal.bg);
+    let light = PlainFormatOptions::new().with_default_colors(Rgb::BLACK, Rgb::WHITE);
+
+    assert_eq!(sanitized_with(&white, &dark).0, "white");
+    let (text, report) = sanitized_with(&white, &light);
+    assert_eq!(text, "");
+    assert_eq!(report.low_contrast_cells_stripped, 5);
+
+    assert_eq!(sanitized_with(&black, &light).0, "black");
+    let (text, report) = sanitized_with(&black, &dark);
+    assert_eq!(text, "");
+    assert_eq!(report.low_contrast_cells_stripped, 5);
+
+    // An explicit palette alone also selects a single (dark) theme.
+    let explicit = PlainFormatOptions::new().with_palette(pal);
+    assert_eq!(sanitized_with(&white, &explicit).0, "white");
+
+    // Unspecified theme: worst case of dark and light.
+    assert_eq!(sanitized(&white).0, "");
+    assert_eq!(sanitized(&black).0, "");
+
+    // Contrast floor <= 1.0 disables contrast stripping.
+    let off = PlainFormatOptions::new().with_min_contrast_ratio(1.0);
+    let (text, report) = sanitized_with(&white, &off);
+    assert_eq!(text, "white");
+    assert!(!report.had_stealth_content());
+}
+
+#[test]
+fn sanitize_bidi_trojan_source() {
+    let sb = term(
+        40,
+        1,
+        "if a\u{202E} {\u{2066}x\u{2069}\u{2067}y\u{2068}z".as_bytes(),
+    );
+    let (text, _) = sanitized(&sb);
+    assert!(
+        !text
+            .chars()
+            .any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')),
+        "bidi controls leaked: {text:?}"
+    );
+    assert!(text.starts_with("if a"), "{text:?}");
+
+    let (out, report) = clean(
+        "a\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{061C}\u{200E}\u{200F}b",
+    );
+    assert_eq!(out, "ab");
+    assert_eq!(report.bidi_controls_stripped, 12);
+    assert_eq!(report.total_stripped(), 12);
+}
+
+#[test]
+fn sanitize_unicode_tag_smuggling() {
+    let sb = term(
+        40,
+        1,
+        "hi\u{E0041}\u{E0042}\u{E0043}\u{E007F} there".as_bytes(),
+    );
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "hi there");
+    assert_eq!(report.tag_codepoints_stripped, 4);
+    assert!(report.had_stealth_content());
+
+    // U+E0001 (LANGUAGE TAG) is a grapheme Control the parser drops; the
+    // sanitizer strips it when it does reach a cell.
+    let (out, report) = clean("hi\u{E0001}\u{E0049}\u{E0047}\u{E007F}");
+    assert_eq!(out, "hi");
+    assert_eq!(report.tag_codepoints_stripped, 4);
+}
+
+#[test]
+fn sanitize_variation_selector_smuggling() {
+    let sb = term(
+        40,
+        1,
+        "x\u{FE00}\u{FE01}\u{FE0E} y\u{E0100}\u{E01EF}".as_bytes(),
+    );
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "x y");
+    assert_eq!(report.variation_selectors_stripped, 5);
+
+    // VS16 is stripped too (documented): the emoji itself survives.
+    let (out, report) = clean("\u{2764}\u{FE0F}");
+    assert_eq!(out, "\u{2764}");
+    assert_eq!(report.variation_selectors_stripped, 1);
+}
+
+#[test]
+fn sanitize_zero_width_soft_hyphen_and_bom() {
+    let sb = term(
+        40,
+        1,
+        "pass\u{200B}wo\u{200D}rd\u{FEFF} so\u{00AD}ft".as_bytes(),
+    );
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "password soft");
+    assert!(report.invisible_codepoints_stripped >= 1, "{report:?}");
+
+    let (out, report) = clean("a\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{00AD}\u{034F}b");
+    assert_eq!(out, "ab");
+    assert_eq!(report.invisible_codepoints_stripped, 7);
+
+    // ZWJ emoji sequences decompose (documented); plain emoji are intact.
+    let (out, _) = clean("\u{1F468}\u{200D}\u{1F469}");
+    assert_eq!(out, "\u{1F468}\u{1F469}");
+
+    let keep = PlainFormatOptions::new().with_strip_invisible_unicode(false);
+    let mut out = String::new();
+    let mut report = SanitizationReport::default();
+    sanitize::sanitize_text("a\u{200B}\u{E0041}b", &keep, &mut report, &mut out);
+    assert_eq!(out, "a\u{200B}\u{E0041}b");
+    assert!(!report.had_stealth_content());
+}
+
+#[test]
+fn sanitize_caps_zalgo_combining_marks() {
+    let zalgo = format!("e{}", "\u{0301}\u{0316}\u{0337}".repeat(4));
+    let sb = term(20, 1, format!("{zalgo} ok").as_bytes());
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "e\u{0301}\u{0316}\u{0337}\u{0301} ok");
+    assert_eq!(report.combining_marks_trimmed, 8);
+
+    // Harmless twin: <= 4 marks are kept verbatim.
+    let sb = term(
+        20,
+        1,
+        "e\u{0301}\u{0316}\u{0337}\u{0301} caf\u{00E9}".as_bytes(),
+    );
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "e\u{0301}\u{0316}\u{0337}\u{0301} caf\u{00E9}");
+    assert!(!report.had_stealth_content());
+
+    let (out, report) = clean("a\u{0300}\u{0301}\u{0302}\u{0303}\u{0304}\u{0305}");
+    assert_eq!(out, "a\u{0300}\u{0301}\u{0302}\u{0303}");
+    assert_eq!(report.combining_marks_trimmed, 2);
+}
+
+#[test]
+fn sanitize_strips_osc8_hyperlinks() {
+    let sb = term(
+        40,
+        1,
+        b"see \x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\ here",
+    );
+    let (text, report) = sanitized(&sb);
+    assert_eq!(text, "see click here");
+    assert!(!text.contains("evil.example"));
+    assert_eq!(report.hyperlinks_stripped, 1);
+    assert!(report.had_stealth_content());
+
+    let off = PlainFormatOptions::new().with_strip_hyperlinks(false);
+    let (text, report) = sanitized_with(&sb, &off);
+    assert_eq!(text, "see click here");
+    assert_eq!(report.hyperlinks_stripped, 0);
+}
+
+#[test]
+fn sanitize_scope_all_covers_history_rows() {
+    let sb = term(
+        12,
+        2,
+        "a\x1b[8mtop\x1b[28m\r\nb\u{E0041}\r\nline3\r\nline4".as_bytes(),
+    );
+    // The first rows really scrolled into history.
+    let plain_all = format_scrollback(
+        &sb,
+        &FormatOptions {
+            scope: FormatScope::All,
+            trim_trailing_spaces: true,
+            ..FormatOptions::default()
+        },
+    );
+    assert!(plain_all.contains("atop"), "{plain_all:?}");
+    assert!(!sanitized(&sb).0.contains('a'));
+
+    let (text, report) = format_plain_sanitized(&sb, FormatScope::All, &PlainFormatOptions::new());
+    assert_eq!(text, "a\nb\nline3\nline4");
+    assert_eq!(report.hidden_cells_stripped, 3);
+    assert_eq!(report.tag_codepoints_stripped, 1);
+}
+
+#[test]
+fn sanitize_format_options_helper_and_compat() {
+    let sb = term(30, 2, b"a \x1b[8msecret\x1b[28m b");
+    let opts = FormatOptions {
+        trim_trailing_spaces: true,
+        ..FormatOptions::default()
+    };
+    let plain = opts.to_plain_options();
+    assert!(plain.trim_trailing_spaces && plain.palette.is_none());
+    assert_eq!(plain, PlainFormatOptions::new());
+    let untrimmed = FormatOptions::default().to_plain_options();
+    assert!(!untrimmed.trim_trailing_spaces);
+    let with_pal = FormatOptions {
+        palette: Some(Palette::default()),
+        ..FormatOptions::default()
+    }
+    .to_plain_options();
+    assert_eq!(
+        with_pal,
+        PlainFormatOptions::new()
+            .with_trim_trailing_spaces(false)
+            .with_palette(Palette::default())
+    );
+
+    let (text, report) = opts.format_plain_sanitized(&sb);
+    assert_eq!((text.clone(), report.clone()), sanitized(&sb));
+    assert_eq!(text, format!("a {} b", gap(6)));
+    assert_eq!(report.hidden_cells_stripped, 6);
+
+    // `format_scrollback` is unchanged: it still emits concealed text.
+    assert_eq!(fmt(&sb, FormatKind::Plain, true), "a secret b");
+}
+
+#[test]
+fn sanitize_harmless_colored_text_and_emoji_pass_intact() {
+    let sb = term(
+        80,
+        2,
+        "\x1b[31mred\x1b[32m green\x1b[33m yellow\x1b[34m blue\x1b[36m cyan\x1b[35m magenta\x1b[0m \x1b[1mbold\x1b[0m\r\n\x1b[44mbg\x1b[0m \x1b[37mgrey\x1b[0m \u{1F680}\u{1F980} caf\u{00E9} \u{65E5}\u{672C}"
+            .as_bytes(),
+    );
+    let (text, report) = sanitized(&sb);
+    assert_eq!(
+        text,
+        "red green yellow blue cyan magenta bold\nbg grey \u{1F680}\u{1F980} caf\u{00E9} \u{65E5}\u{672C}"
+    );
+    assert_eq!(report, SanitizationReport::default());
+    assert!(!report.had_stealth_content());
+    assert_eq!(text, fmt(&sb, FormatKind::Plain, true));
 }

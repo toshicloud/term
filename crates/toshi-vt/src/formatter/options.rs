@@ -1,6 +1,8 @@
 //! Output flavour, region and palette options.
 
+use super::sanitize::{PlainFormatOptions, SanitizationReport, format_plain_sanitized};
 use crate::palette::Palette;
+use crate::scrollback::Scrollback;
 
 /// Output flavour of the formatter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,4 +42,22 @@ pub struct FormatOptions {
     /// Palette used to resolve colors for [`FormatKind::Html`]. `None` uses
     /// the default palette with the frame's application color overrides.
     pub palette: Option<Palette>,
+}
+
+impl FormatOptions {
+    /// Sanitized plain-text options derived from these options:
+    /// [`PlainFormatOptions::default`] with `trim_trailing_spaces` and
+    /// `palette` copied from `self`.
+    pub fn to_plain_options(&self) -> PlainFormatOptions {
+        let mut plain =
+            PlainFormatOptions::default().with_trim_trailing_spaces(self.trim_trailing_spaces);
+        plain.palette = self.palette;
+        plain
+    }
+
+    /// Formats `sb` over [`Self::scope`] as sanitized plain text using
+    /// [`Self::to_plain_options`]; [`Self::kind`] is ignored.
+    pub fn format_plain_sanitized(&self, sb: &Scrollback) -> (String, SanitizationReport) {
+        format_plain_sanitized(sb, self.scope, &self.to_plain_options())
+    }
 }
