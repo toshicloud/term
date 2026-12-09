@@ -670,3 +670,167 @@ fn bench_search_rows_chunk_cost() {
         println!("{n} | {median}");
     }
 }
+
+#[test]
+fn reflow_widths_match_grid_for_variation_selectors_and_kitty_placeholder() {
+    let mut g = Scrollback::new(10, 3, 20);
+    // a, VS15-narrowed wide base, VS16-widened text base, Kitty placeholder
+    // with row/column diacritics, b: 1 + 1 + 2 + 1 + 1 cells on the grid.
+    for c in [
+        'a',
+        '\u{231A}',
+        '\u{FE0E}',
+        '\u{2764}',
+        '\u{FE0F}',
+        crate::KITTY_PLACEHOLDER,
+        '\u{0305}',
+        '\u{0305}',
+        'b',
+    ] {
+        g.print(c);
+    }
+    assert_eq!(g.cursor.col, 6, "grid widths: 1 + 1 + 2 + 1 + 1");
+    // Exactly the first four clusters fit in five columns; `b` wraps.
+    g.resize(5, 3);
+    let row0 = g.screen_row(0).expect("row 0");
+    let attrs = |col: usize| row0.cells[col].attrs;
+    assert_eq!(row0.cells[0].glyph(), 'a');
+    assert_eq!(row0.cells[1].ch, 0x231A);
+    assert!(
+        !attrs(1).contains(Attr::WIDE),
+        "VS15 after an emoji base stays one cell through reflow"
+    );
+    assert_eq!(
+        row0.clusters.get(&1).map(|s| &**s),
+        Some("\u{231A}\u{FE0E}")
+    );
+    assert_eq!(row0.cells[2].ch, 0x2764);
+    assert!(
+        attrs(2).contains(Attr::WIDE) && attrs(3).contains(Attr::WIDE_CONT),
+        "VS16 after an emoji base is two cells through reflow"
+    );
+    assert_eq!(row0.cells[4].ch, crate::KITTY_PLACEHOLDER as u32);
+    assert!(
+        !attrs(4).contains(Attr::WIDE),
+        "the Kitty placeholder is a single cell through reflow"
+    );
+    assert!(row0.wrapped);
+    assert_eq!(g.line_text(1).trim_end(), "b");
+    assert_eq!((g.cursor.row, g.cursor.col), (1, 1));
+    // Widening restores the original single-row layout.
+    g.resize(10, 3);
+    assert_eq!(g.cursor.col, 6);
+    let row0 = g.screen_row(0).expect("row 0");
+    assert!(!row0.wrapped);
+    assert_eq!(row0.cells[5].glyph(), 'b');
+}
+
+#[test]
+fn height_only_resize_keeps_packed_history_chunks_and_anchors() {
+    let mut g = Scrollback::new(100, 8, 5000);
+    let lines: Vec<String> = (0..1600)
+        .map(|i| format!("LINE {i:05} payload with \u{754C} and \u{1F680} tail"))
+        .collect();
+    feed_lines(&mut g, &lines);
+    let (packed, _cold, _no_win) = pack_all(&mut g);
+    assert!(packed > 0, "packing must execute on this payload");
+    let (_, packed0, cold0) = g.history.chunk_kinds();
+    assert!(packed0 + cold0 > 0);
+    let text = g.history_text();
+    let hist0 = g.history.len() as u32;
+    let mut anchors = [
+        Some(GridPosition { row: 100, col: 3 }),
+        None,
+        Some(GridPosition {
+            row: hist0 + 2,
+            col: 4,
+        }),
+    ];
+    // Shrink below the cursor row: top screen rows move into history while
+    // the packed/cold chunks are neither drained nor repacked.
+    g.resize_with_anchors(100, 4, &mut anchors);
+    let (_, packed1, cold1) = g.history.chunk_kinds();
+    assert_eq!(
+        (packed1, cold1),
+        (packed0, cold0),
+        "height-only resize must not repack history"
+    );
+    assert_eq!(g.history.len() as u32, hist0 + 4);
+    assert_eq!(g.history_text(), text, "no text moves or changes");
+    assert_eq!((g.cursor.row, g.cursor.col), (3, 0));
+    assert!(g.line_text(2).starts_with("LINE 01599"));
+    assert_eq!(
+        anchors,
+        [
+            Some(GridPosition { row: 100, col: 3 }),
+            None,
+            Some(GridPosition {
+                row: hist0 + 2,
+                col: 4,
+            }),
+        ],
+        "absolute anchors are unchanged by a pure row move"
+    );
+    assert_eq!((g.scroll_top, g.scroll_bottom), (0, 3));
+    // Growing back restores the screen (rows come back out of history).
+    g.resize(100, 8);
+    assert_eq!(g.history.len() as u32, hist0);
+    assert_eq!(g.history_text(), text);
+    assert_eq!((g.cursor.row, g.cursor.col), (7, 0));
+    assert_eq!((g.scroll_top, g.scroll_bottom), (0, 7));
+}
+
+#[test]
+fn reflow_tracks_many_unsorted_and_duplicate_anchors() {
+    let mut g = Scrollback::new(10, 4, 50);
+    g.print_ascii(b"0123456789");
+    g.execute(b'\r');
+    g.execute(b'\n');
+    g.print_ascii(b"abcdefghij");
+    let p = |row: u32, col: u16| Some(GridPosition { row, col });
+    let mut anchors = [
+        p(1, 7),  // 'h'
+        p(0, 0),  // '0'
+        p(0, 9),  // '9'
+        None,     // lost stays lost
+        p(1, 7),  // duplicate of 'h'
+        p(0, 5),  // '5'
+        p(3, 2),  // blank row below the text
+        p(0, 10), // past the end of the first line
+    ];
+    // Lines become "0123|4567|89" and "abcd|efgh|ij"; four rows of history.
+    g.resize_with_anchors(4, 4, &mut anchors);
+    assert_eq!(
+        anchors,
+        [
+            p(4, 3),
+            p(0, 0),
+            p(2, 1),
+            None,
+            p(4, 3),
+            p(1, 1),
+            p(7, 2),
+            p(2, 2),
+        ]
+    );
+    assert_eq!(g.history.len(), 4);
+    assert_eq!((g.cursor.row, g.cursor.col), (1, 2));
+    // And back: every anchor returns to its original logical position.
+    g.resize_with_anchors(10, 4, &mut anchors);
+    assert_eq!(
+        anchors,
+        [
+            p(1, 7),
+            p(0, 0),
+            p(0, 9),
+            None,
+            p(1, 7),
+            p(0, 5),
+            p(3, 2),
+            p(0, 10),
+        ]
+    );
+    assert_eq!(g.history.len(), 0);
+    assert_eq!((g.cursor.row, g.cursor.col), (1, 9));
+    assert!(g.wrap_pending);
+}
