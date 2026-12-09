@@ -15,7 +15,6 @@ lz4_flex.workspace = true
 memchr.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
-web-time.workspace = true
 
 [features]
 default = []

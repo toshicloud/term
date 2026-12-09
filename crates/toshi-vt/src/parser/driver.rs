@@ -3,20 +3,34 @@ use super::scan::{
     append_control, find_ignore_end, find_special, find_string_end, leading_utf8_run, next_tail,
 };
 use super::sink::VtSink;
-use super::state::{SYNC_TIMEOUT, State};
+use super::state::{SYNC_TIMEOUT_MS, State};
 
 impl VtParser {
+    /// Sets the parser's monotonic clock (in milliseconds) for subsequent [`feed`](Self::feed) calls.
+    pub fn set_now_ms(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
+    /// Feeds bytes at caller-supplied monotonic timestamp `now_ms` (in milliseconds).
+    pub fn feed_at(&mut self, bytes: &[u8], now_ms: u64, sink: &mut dyn VtSink) {
+        self.now_ms = now_ms;
+        self.feed(bytes, sink);
+    }
+
     /// Parser-owned presentation deadline. The host arms an event-loop timer;
     /// it must re-read this after feed/expiry rather than cache a timer token.
-    pub fn sync_deadline(&self) -> Option<web_time::Instant> {
-        self.sync_started
-            .filter(|_| self.sync_depth != 0)
-            .map(|started| started + SYNC_TIMEOUT)
+    pub fn sync_deadline(&self) -> Option<u64> {
+        self.sync_started_ms
+            .map(|s| s.saturating_add(SYNC_TIMEOUT_MS))
     }
 
     /// Releases output held past the presentation deadline; returns whether anything expired.
-    pub fn expire_sync(&mut self, now: web_time::Instant, sink: &mut dyn VtSink) -> bool {
-        if self.sync_deadline().is_some_and(|deadline| now >= deadline) {
+    pub fn expire_sync(&mut self, now_ms: u64, sink: &mut dyn VtSink) -> bool {
+        self.now_ms = now_ms;
+        if self
+            .sync_deadline()
+            .is_some_and(|deadline| now_ms >= deadline)
+        {
             self.finish(sink)
         } else {
             false
@@ -30,7 +44,7 @@ impl VtParser {
             return false;
         }
         self.sync_depth = 0;
-        self.sync_started = None;
+        self.sync_started_ms = None;
         sink.end_synchronized_output();
         true
     }

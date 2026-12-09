@@ -386,6 +386,7 @@ pub struct Scrollback {
     blocks: Vec<CommandBlock>,
     next_block_id: u64,
     open_block: Option<OpenBlock>,
+    pub(crate) now_ms: u64,
     /// Terminal.zig `flags.shell_redraws_prompt`; default `.true`.
     shell_redraws_prompt: PromptRedraw,
     semantic_content: SemanticContent,

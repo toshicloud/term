@@ -18,7 +18,8 @@ pub struct VtParser {
     pub(super) string_overflow: bool,
     /// DECSET 2026: ops apply live; presentation stays frozen until release.
     pub(super) sync_depth: u32,
-    pub(super) sync_started: Option<web_time::Instant>,
+    pub(super) sync_started_ms: Option<u64>,
+    pub(super) now_ms: u64,
 }
 
 impl Default for VtParser {
@@ -43,7 +44,8 @@ impl VtParser {
             ignored: false,
             string_overflow: false,
             sync_depth: 0,
-            sync_started: None,
+            sync_started_ms: None,
+            now_ms: 0,
         }
     }
 
@@ -104,7 +106,7 @@ impl VtParser {
                     if self.sync_depth == 0 {
                         sink.begin_synchronized_output();
                     }
-                    self.sync_started = Some(web_time::Instant::now());
+                    self.sync_started_ms = Some(self.now_ms);
                     self.sync_depth = 1;
                 } else {
                     self.finish(sink);

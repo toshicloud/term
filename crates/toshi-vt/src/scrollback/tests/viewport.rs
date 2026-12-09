@@ -615,7 +615,7 @@ fn search_rows_zero_max_returns_bounds_only() {
 #[ignore = "bench: run with --release --ignored --nocapture"]
 fn bench_search_rows_chunk_cost() {
     use std::hint::black_box;
-    use web_time::Instant;
+    use std::time::Instant;
 
     const COLS: u16 = 80;
     const LINES: usize = 100_000;

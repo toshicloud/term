@@ -44,4 +44,4 @@ pub(super) enum State {
 
 pub(super) const MAX_PARAMS: usize = 16;
 /// Ghostty `termio/Thread.zig` `sync_reset_ms`.
-pub(super) const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1000);
+pub(super) const SYNC_TIMEOUT_MS: u64 = 1000;

@@ -98,13 +98,14 @@ fn ascii_run() {
 fn quiet_sync_expires_once_and_eof_preserves_buffered_operations() {
     let mut parser = VtParser::new();
     let mut sink = Rec::new();
-    parser.feed(b"\x1b[?2026hABC\x1b[6n", &mut sink);
+    parser.feed_at(b"\x1b[?2026hABC\x1b[6n", 0, &mut sink);
     let deadline = parser.sync_deadline().unwrap();
+    assert_eq!(deadline, 1000);
     assert_eq!(sink.printed(), "ABC");
     assert_eq!(sink.csi, [(vec![6], b'n')]);
     assert_eq!(sink.begins, 1);
     assert_eq!(sink.ends, 0);
-    assert!(!parser.expire_sync(deadline - std::time::Duration::from_millis(1), &mut sink));
+    assert!(!parser.expire_sync(deadline - 1, &mut sink));
     assert!(parser.expire_sync(deadline, &mut sink));
     assert_eq!(sink.ends, 1);
     assert_eq!(parser.sync_deadline(), None);
