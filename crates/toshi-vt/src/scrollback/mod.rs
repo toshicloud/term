@@ -157,6 +157,117 @@ impl KeyboardMode {
     }
 }
 
+/// Rows at the history tail that auto-packing keeps raw.
+pub(super) const AUTO_PACK_HOT_TAIL_ROWS: u32 = 4096;
+/// Auto-packing runs once per this many committed history rows.
+pub(super) const AUTO_PACK_EVERY_ROWS: u64 = 256;
+/// Chunks inspected per bounded pack eligibility step.
+pub(super) const AUTO_PACK_MAX_INSPECT: usize = 64;
+/// Rows at the history tail that explicit cold packing keeps raw.
+pub(super) const PACK_HOT_TAIL_ROWS: u32 = 256;
+/// Maximum queued PTY replies between drains.
+pub(super) const MAX_REPLIES: usize = 64;
+/// Maximum total bytes of queued PTY replies between drains.
+pub(super) const MAX_REPLY_BYTES: usize = 64 * 1024;
+/// Maximum queued side-channel events (notifications, effects, host events,
+/// agent status events) between drains.
+pub(super) const MAX_SIDE_EVENTS: usize = 128;
+/// Maximum stored terminal title length in bytes.
+pub(super) const MAX_TITLE_BYTES: usize = 4096;
+/// Maximum stored working directory length in bytes.
+pub(super) const MAX_CWD_BYTES: usize = 4096;
+
+/// PTY reply queue bounded by item count and total bytes. Once full, new
+/// replies are dropped so earlier replies keep their wire order.
+#[derive(Debug, Default)]
+pub(super) struct BoundedReplies {
+    items: Vec<Vec<u8>>,
+    total_bytes: usize,
+}
+
+impl BoundedReplies {
+    pub(super) fn push(&mut self, reply: Vec<u8>) {
+        if self.items.len() >= MAX_REPLIES
+            || self.total_bytes.saturating_add(reply.len()) > MAX_REPLY_BYTES
+        {
+            return;
+        }
+        self.total_bytes += reply.len();
+        self.items.push(reply);
+    }
+
+    pub(super) fn extend(&mut self, replies: impl IntoIterator<Item = Vec<u8>>) {
+        for reply in replies {
+            self.push(reply);
+        }
+    }
+
+    pub(super) fn take(&mut self) -> Vec<Vec<u8>> {
+        self.total_bytes = 0;
+        std::mem::take(&mut self.items)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "queried by tests"))]
+    pub(super) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "queried by tests"))]
+    pub(super) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// Side-channel event queue capped at [`MAX_SIDE_EVENTS`]; overflow drops the
+/// oldest event.
+#[derive(Debug)]
+pub(super) struct BoundedQueue<T> {
+    items: VecDeque<T>,
+}
+
+impl<T> Default for BoundedQueue<T> {
+    fn default() -> Self {
+        Self {
+            items: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> BoundedQueue<T> {
+    pub(super) fn push(&mut self, item: T) {
+        if self.items.len() >= MAX_SIDE_EVENTS {
+            self.items.pop_front();
+        }
+        self.items.push_back(item);
+    }
+
+    pub(super) fn take(&mut self) -> Vec<T> {
+        std::mem::take(&mut self.items).into()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "queried by tests"))]
+    pub(super) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "queried by tests"))]
+    pub(super) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// Truncates `s` to at most `max` bytes on a UTF-8 char boundary.
+pub(super) fn truncate_utf8(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
 /// Grid and scrollback for one terminal.
 pub struct Scrollback {
     cols: u16,
@@ -222,9 +333,9 @@ pub struct Scrollback {
     /// Ring offset for the primary screen. Visible row `r` is `screen[(ring+r)%n]`.
     ring: usize,
     cwd: String,
-    replies: Vec<Vec<u8>>,
-    notifications: Vec<(String, String)>,
-    host_events: Vec<crate::HostEvent>,
+    replies: BoundedReplies,
+    notifications: BoundedQueue<(String, String)>,
+    host_events: BoundedQueue<crate::HostEvent>,
     prompt_marks: Vec<PromptMark>,
     graphics: GraphicsStore,
     // The shell and alternate-screen applications own independent mode stacks.
@@ -233,7 +344,13 @@ pub struct Scrollback {
     base_palette: crate::Palette,
     colors: Option<Arc<crate::ColorOverrides>>,
     clipboard_policy: crate::ClipboardPolicy,
-    effects: Vec<crate::TerminalEffect>,
+    effects: BoundedQueue<crate::TerminalEffect>,
+    /// Latest agent status from OSC 7501. RIS clears it.
+    agent_status: Option<crate::AgentStatus>,
+    /// Pending OSC 7501 status transitions.
+    agent_status_events: BoundedQueue<crate::Osc7501Event>,
+    /// Pack cold history chunks automatically as rows are committed.
+    auto_pack_cold: bool,
     /// Active OSC 8 link key (see `protocol::encode_link`).
     hyperlink: Option<Arc<str>>,
     /// Application progress from OSC 9;4. `None` is cleared.
@@ -289,6 +406,8 @@ impl Scrollback {
             self.replies.push(report);
             return;
         }
+        // DECXCPR (`CSI ? 6 n`) echoes the `?` in its reply.
+        let private = if intermediates == b"?" { "?" } else { "" };
         match param(params, 0, 0) {
             5 => self.replies.push(b"\x1b[0n".to_vec()),
             6 => {
@@ -304,7 +423,8 @@ impl Scrollback {
                     self.cursor.col
                 }
                 .saturating_add(1);
-                self.replies.push(format!("\x1b[{r};{c}R").into_bytes());
+                self.replies
+                    .push(format!("\x1b[{private}{r};{c}R").into_bytes());
             }
             _ => {}
         }
@@ -388,7 +508,10 @@ impl Scrollback {
     }
 
     fn device_attrs(&mut self, intermediates: &[u8]) {
-        if intermediates.first() == Some(&b'>') {
+        if intermediates == b"=" {
+            // DA3: DCS ! | unit-id ST.
+            self.replies.push(b"\x1bP!|00000000\x1b\\".to_vec());
+        } else if intermediates.first() == Some(&b'>') {
             self.replies.push(b"\x1b[>0;10;1c".to_vec());
         } else {
             self.replies.push(b"\x1b[?62;1;6;22c".to_vec());

@@ -40,7 +40,7 @@ impl Scrollback {
     }
     /// Drains pending terminal effects.
     pub fn take_effects(&mut self) -> Vec<crate::TerminalEffect> {
-        std::mem::take(&mut self.effects)
+        self.effects.take()
     }
     /// Builds the PTY reply for a clipboard read, if the clipboard policy allows it.
     pub fn clipboard_reply(&self, selection: &str, text: &str, bel: bool) -> Option<Vec<u8>> {
@@ -455,16 +455,64 @@ impl Scrollback {
 
     /// Drains replies that must be written to the PTY.
     pub fn take_replies(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.replies)
+        self.replies.take()
     }
 
     /// Drains pending notifications as (title, body) pairs.
     pub fn take_notifications(&mut self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.notifications)
+        self.notifications.take()
     }
     /// Drains pending host events.
     pub fn take_host_events(&mut self) -> Vec<crate::HostEvent> {
-        std::mem::take(&mut self.host_events)
+        self.host_events.take()
+    }
+
+    /// Current agent status reported via OSC 7501, if any.
+    pub fn agent_status(&self) -> Option<&crate::AgentStatus> {
+        self.agent_status.as_ref()
+    }
+
+    /// Drains pending OSC 7501 agent status transitions.
+    pub fn take_agent_status_events(&mut self) -> Vec<crate::Osc7501Event> {
+        self.agent_status_events.take()
+    }
+
+    /// Packs up to `max_chunks` cold history chunks (LZ4), keeping the
+    /// viewport and the most recent history rows raw.
+    pub fn pack_cold_history(&mut self, max_chunks: usize) -> crate::PackStats {
+        let hot = self.cold_hot_range(PACK_HOT_TAIL_ROWS);
+        let chunks_packed = self.pack_cold_chunks(hot, max_chunks);
+        self.pack_stats(chunks_packed)
+    }
+
+    /// Seals and trims history, then packs every eligible cold chunk.
+    pub fn compact_cold(&mut self) -> crate::PackStats {
+        self.history.compact();
+        self.pack_cold_history(usize::MAX)
+    }
+
+    /// Enables or disables automatic cold-history packing on row commit.
+    pub fn set_auto_pack_cold(&mut self, enabled: bool) {
+        self.auto_pack_cold = enabled;
+    }
+
+    /// Whether cold history is packed automatically on row commit.
+    pub fn auto_pack_cold(&self) -> bool {
+        self.auto_pack_cold
+    }
+
+    fn pack_stats(&self, chunks_packed: usize) -> crate::PackStats {
+        let a = self.history.accounting();
+        crate::PackStats {
+            chunks_packed,
+            cold_chunks: a.cold_chunks,
+            packed_chunks: a.packed_chunks,
+            raw_chunks: a.raw_chunks,
+            cold_rows: a.cold_rows as usize,
+            raw_rows: a.raw_live_rows as usize,
+            cold_body_bytes: usize::try_from(a.cold_body_bytes).unwrap_or(usize::MAX),
+            raw_cells_bytes: usize::try_from(a.raw_cells_bytes).unwrap_or(usize::MAX),
+        }
     }
 
     /// Recorded shell prompt marks.

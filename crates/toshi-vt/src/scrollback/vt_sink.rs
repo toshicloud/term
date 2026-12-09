@@ -3,9 +3,9 @@
 use crate::{Attr, Cell, FrameSnapshot, PaneProgress, ProgressState, VtSink};
 
 use crate::dirty::DirtyTracker;
-use crate::scrollback::Scrollback;
 use crate::scrollback::charset::{Charset, Slot};
 use crate::scrollback::sgr::param;
+use crate::scrollback::{MAX_CWD_BYTES, MAX_TITLE_BYTES, Scrollback, truncate_utf8};
 
 impl VtSink for Scrollback {
     fn print(&mut self, c: char) {
@@ -144,11 +144,13 @@ impl VtSink for Scrollback {
         match action {
             b'A' => {
                 let n = param(params, 0, 1) as u16;
-                self.cursor.row = self.cursor.row.saturating_sub(n);
-                self.wrap_pending = false;
-                self.clamp_cursor();
+                self.cursor_up(n);
             }
-            b'B' | b'e' => {
+            b'B' => {
+                let n = param(params, 0, 1) as u16;
+                self.cursor_down(n);
+            }
+            b'e' => {
                 let n = param(params, 0, 1) as u16;
                 self.cursor.row = self.cursor.row.saturating_add(n);
                 self.wrap_pending = false;
@@ -304,6 +306,8 @@ impl VtSink for Scrollback {
             b'c' => self.device_attrs(intermediates),
             // DECRQM — Ghostty stream.zig / stream_handler requestMode.
             b'p' => self.request_mode(params, intermediates),
+            // SCORC: bare `CSI u` restores the saved cursor.
+            b'u' if intermediates.is_empty() && params.is_empty() => self.restore_cursor(),
             b'u' => {
                 let mode = &mut self.keyboard[usize::from(self.in_alt)];
                 let flags = params.first().copied().unwrap_or(0) as u8 & 0b11111;
@@ -364,18 +368,26 @@ impl VtSink for Scrollback {
     }
 
     fn osc(&mut self, payload: &[u8]) {
+        if payload == b"7501" || payload.starts_with(b"7501;") {
+            self.osc_7501(payload.get(5..).unwrap_or_default());
+            return;
+        }
         if self.osc_protocol(payload) {
             return;
         }
         if payload.starts_with(b"0;") || payload.starts_with(b"2;") {
             if let Ok(s) = std::str::from_utf8(&payload[2..]) {
-                self.title = s.to_string();
+                let mut title = s.to_string();
+                truncate_utf8(&mut title, MAX_TITLE_BYTES);
+                self.title = title;
             }
             return;
         }
         if payload.starts_with(b"7;") {
             if let Ok(s) = std::str::from_utf8(&payload[2..]) {
-                self.cwd = osc7_path(s);
+                let mut cwd = osc7_path(s);
+                truncate_utf8(&mut cwd, MAX_CWD_BYTES);
+                self.cwd = cwd;
             }
             return;
         }
@@ -473,6 +485,8 @@ impl VtSink for Scrollback {
                 let default_shape = self.default_cursor_shape;
                 let default_blink = self.default_cursor_blink;
                 let scheme_dark = self.color_scheme_dark;
+                // Host resource limits, not application state: survive RIS.
+                let graphics_policy = self.graphics.policy().clone();
                 // The generation is monotonic: equal generations mean equal
                 // content, so RIS must not rewind it.
                 let mut tracker = std::mem::replace(&mut self.dirty_tracker, DirtyTracker::new(0));
@@ -487,6 +501,7 @@ impl VtSink for Scrollback {
                 self.default_cursor_blink = default_blink;
                 // Host property, not application state: survives RIS.
                 self.color_scheme_dark = scheme_dark;
+                self.graphics.set_policy(graphics_policy);
                 self.cursor.shape = default_shape;
                 self.cursor_blink = default_blink;
                 self.using_default_cursor = true;
@@ -555,8 +570,40 @@ fn parse_progress(rest: &str, current: Option<PaneProgress>) -> Option<PaneProgr
     }
 }
 
-/// Split `OSC 777;notify;<title>;<body>` payload (after `notify;`) into
-/// `(title, body)`. Falls back to the `Trex` title when it is empty or there
+impl Scrollback {
+    /// OSC 7501 agent status. `body` is the payload after `7501;`.
+    fn osc_7501(&mut self, body: &[u8]) {
+        let Ok(body) = std::str::from_utf8(body) else {
+            return;
+        };
+        match crate::parse_osc_7501(body) {
+            Some(crate::Osc7501Command::Set(status)) => {
+                if self.agent_status.as_ref() != Some(&status) {
+                    self.agent_status_events.push(crate::Osc7501Event {
+                        previous: self.agent_status.clone(),
+                        current: Some(status.clone()),
+                    });
+                    self.agent_status = Some(status);
+                }
+            }
+            Some(crate::Osc7501Command::Clear) => {
+                if self.agent_status.is_some() {
+                    self.agent_status_events.push(crate::Osc7501Event {
+                        previous: self.agent_status.take(),
+                        current: None,
+                    });
+                }
+            }
+            Some(crate::Osc7501Command::Query) => {
+                let reply = crate::format_osc_7501_reply(self.agent_status.as_ref(), self.osc_bel);
+                self.replies.push(reply);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Split `OSC 777;notify;<title>;<body>` payload (after `notify;`) into/// `(title, body)`. Falls back to the `Trex` title when it is empty or there
 /// is no `;` separator.
 fn split_notification(rest: &str) -> (String, String) {
     match rest.split_once(';') {
