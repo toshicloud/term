@@ -434,10 +434,12 @@ pub(super) fn sanitize_text(
     }
 }
 
-/// `true` when `text` has something a viewer would see as ink.
+/// `true` when `text` has something a viewer would see as ink. Combining
+/// marks render ink even on a whitespace base (`' '` + `U+0301`), so they
+/// count; only whitespace and stealth codepoints do not.
 fn has_visible_ink(text: &str) -> bool {
     text.chars()
-        .any(|c| !c.is_whitespace() && classify(c).is_none() && !is_combining(c))
+        .any(|c| !c.is_whitespace() && classify(c).is_none())
 }
 
 // ---------------------------------------------------------------------------

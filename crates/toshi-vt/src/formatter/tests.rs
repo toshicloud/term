@@ -660,3 +660,21 @@ fn sanitize_harmless_colored_text_and_emoji_pass_intact() {
     assert!(!report.had_stealth_content());
     assert_eq!(text, fmt(&sb, FormatKind::Plain, true));
 }
+
+#[test]
+fn sanitize_strips_concealed_whitespace_with_combining_mark() {
+    // SGR 8 hidden and black-on-black cells whose grapheme is a space plus
+    // U+0301: the combining mark renders ink, so the concealment and contrast
+    // checks must run instead of leaking the mark into the output.
+    let sb = term(
+        20,
+        2,
+        "a\x1b[8m \u{0301}\x1b[0mb\r\nc\x1b[30;40m \u{0301}\x1b[0md".as_bytes(),
+    );
+    let (text, report) = sanitized(&sb);
+    assert!(!text.contains('\u{0301}'), "{text:?}");
+    assert_eq!(text, "a b\nc d");
+    assert_eq!(report.hidden_cells_stripped, 1);
+    assert_eq!(report.low_contrast_cells_stripped, 1);
+    assert!(report.had_stealth_content());
+}
