@@ -22,6 +22,24 @@ pub(crate) enum SemanticContent {
 }
 
 pub(crate) const MAX_BLOCKS: usize = 256;
+/// UTF-8 bytes of command text retained per block.
+pub(crate) const MAX_BLOCK_COMMAND_BYTES: usize = 4 * 1024;
+/// UTF-8 bytes of output text retained per block.
+pub(crate) const MAX_BLOCK_OUTPUT_BYTES: usize = 16 * 1024;
+/// Text bytes (command + output + cwd) retained across all blocks.
+pub(crate) const MAX_TOTAL_BLOCK_BYTES: usize = 1024 * 1024;
+
+/// Truncates `s` to at most `cap` bytes on a char boundary.
+fn truncate_utf8(s: &mut String, cap: usize) {
+    if s.len() > cap {
+        let end = s.floor_char_boundary(cap);
+        s.truncate(end);
+    }
+}
+
+fn block_bytes(block: &CommandBlock) -> usize {
+    block.command.len() + block.output.len() + block.cwd.len()
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBlock {
@@ -131,9 +149,10 @@ impl Scrollback {
                 self.prompt_redraw_start = None;
                 let pos = self.cursor_abs();
                 let start = self.open_block.as_ref().map(|open| open.command_start);
-                let command = start
+                let mut command = start
                     .map(|start| self.extract_span(start, pos))
                     .unwrap_or_default();
+                truncate_utf8(&mut command, MAX_BLOCK_COMMAND_BYTES);
                 if let Some(open) = &mut self.open_block {
                     open.command_end = Some(pos);
                     open.output_start = Some(pos);
@@ -164,10 +183,11 @@ impl Scrollback {
                             // not the cursor column parked on the last cell.
                             end.col = self.cols;
                         }
-                        let output = open
+                        let mut output = open
                             .output_start
                             .map(|start| self.extract_span(start, end))
                             .unwrap_or_default();
+                        truncate_utf8(&mut output, MAX_BLOCK_OUTPUT_BYTES);
                         let command_end = open.command_end.unwrap_or(end);
                         let output_start = open.output_start.unwrap_or(end);
                         self.blocks.push(CommandBlock {
@@ -193,8 +213,11 @@ impl Scrollback {
                             finished: Some(web_time::Instant::now()),
                         });
                         self.next_block_id = self.next_block_id.saturating_add(1);
-                        while self.blocks.len() > MAX_BLOCKS {
-                            self.blocks.remove(0);
+                        let mut total: usize = self.blocks.iter().map(block_bytes).sum();
+                        while self.blocks.len() > MAX_BLOCKS
+                            || (self.blocks.len() > 1 && total > MAX_TOTAL_BLOCK_BYTES)
+                        {
+                            total -= block_bytes(&self.blocks.remove(0));
                         }
                     }
                 }

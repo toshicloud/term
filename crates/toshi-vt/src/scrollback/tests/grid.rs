@@ -412,14 +412,17 @@ fn ed3_clears_primary_history_but_not_decsed_or_alt_screen() {
     let mut g = Scrollback::new(8, 2, 50);
     fill(&mut g);
     assert!(!g.history.is_empty());
-    // DECSED ?3J clears the screen but keeps history.
+    // DECSED ?3J keeps both history and the visible screen.
     g.csi(&[3], b"?", b'J');
     assert!(!g.history.is_empty());
-    // The alternate screen never clobbers primary scrollback.
+    assert!(g.line_text(1).starts_with("top"));
+    // The alternate screen never clobbers primary scrollback, and ED 3 leaves
+    // the visible alternate screen alone.
     g.csi(&[1049], b"?", b'h');
+    g.csi(&[1, 1], &[], b'H');
     g.print_ascii(b"alt");
     g.csi(&[3], &[], b'J');
-    assert!(g.line_text(0).chars().all(|c| c == ' '));
+    assert!(g.line_text(0).starts_with("alt"));
     g.csi(&[1049], b"?", b'l');
     assert!(!g.history.is_empty());
     fill(&mut g);
@@ -429,8 +432,47 @@ fn ed3_clears_primary_history_but_not_decsed_or_alt_screen() {
     assert_eq!(g.history.len(), 0);
     assert_eq!(g.scroll_offset(), 0);
     assert_eq!((g.cursor.row, g.cursor.col), cursor);
-    assert!(g.line_text(0).chars().all(|c| c == ' '));
-    assert!(g.line_text(1).chars().all(|c| c == ' '));
+    // ED 3 only erases saved lines: the visible primary screen survives.
+    assert!(g.line_text(0).starts_with("ten"));
+    assert!(g.line_text(1).starts_with("top"));
+    // ...and a pending wrap is not cancelled.
+    g.execute(b'\r');
+    g.print_ascii(b"abcdefgh");
+    assert!(g.wrap_pending);
+    g.csi(&[3], &[], b'J');
+    assert!(g.wrap_pending);
+}
+
+#[test]
+fn zalgo_combining_marks_are_capped_per_cell() {
+    let mut g = Scrollback::new(8, 2, 10);
+    g.csi(&[2027], b"?", b'h');
+    g.print('e');
+    for _ in 0..50 {
+        g.print('\u{301}');
+    }
+    g.print('x');
+    assert_eq!(g.cursor.col, 2);
+    let row = g.screen_row(0).expect("row");
+    let cluster = row.clusters.get(&0).expect("cluster");
+    assert!(cluster.starts_with('e'));
+    assert_eq!(cluster.chars().count(), 17, "1 base + 16 combining marks");
+    assert!(cluster.len() <= 64);
+    assert_eq!(row.cells[1].glyph(), 'x');
+    assert!(!row.clusters.contains_key(&1));
+
+    // 4-byte combining marks hit the byte cap before the code point cap.
+    let mut g = Scrollback::new(8, 2, 10);
+    g.csi(&[2027], b"?", b'h');
+    g.print('e');
+    for _ in 0..30 {
+        g.print('\u{1D167}');
+    }
+    g.print('x');
+    let row = g.screen_row(0).expect("row");
+    let cluster = row.clusters.get(&0).expect("cluster");
+    assert_eq!(cluster.len(), 61, "1 + 15 * 4 bytes");
+    assert_eq!(row.cells[1].glyph(), 'x');
 }
 
 #[test]
