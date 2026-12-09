@@ -1,0 +1,26 @@
+[package]
+name = "toshi-vt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust, #![forbid(unsafe_code)], clockless VT parser, grid, reflow, and scrollback engine"
+include = ["src/**", "Cargo.toml", "README.md", "LICENSE-*"]
+
+[dependencies]
+base64.workspace = true
+flate2.workspace = true
+lz4_flex.workspace = true
+memchr.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+web-time.workspace = true
+
+[features]
+default = ["workspace-ui"]
+workspace-ui = []
+
+[lints]
+workspace = true
