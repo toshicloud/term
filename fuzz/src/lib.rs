@@ -43,7 +43,7 @@ fn derived_dims(header: u8, next: u8, round: usize) -> (u16, u16) {
         (1, 256),
         (120, 40),
     ];
-    if round % 2 == 0 {
+    if round.is_multiple_of(2) {
         EDGES[(usize::from(header) + round) % EDGES.len()]
     } else {
         (
