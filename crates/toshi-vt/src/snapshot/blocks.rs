@@ -47,10 +47,10 @@ pub struct CommandBlock {
     pub cwd: String,
     /// Exit status, if reported.
     pub exit: Option<i32>,
-    /// When the command started, if known.
-    pub started: Option<web_time::Instant>,
-    /// When the command finished, if known.
-    pub finished: Option<web_time::Instant>,
+    /// When the command started (caller-supplied monotonic milliseconds), if known.
+    pub started: Option<u64>,
+    /// When the command finished (caller-supplied monotonic milliseconds), if known.
+    pub finished: Option<u64>,
 }
 
 /// Viewport-clipped finished-command span. No command/output strings.

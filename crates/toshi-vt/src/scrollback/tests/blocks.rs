@@ -47,6 +47,20 @@ fn osc133_builds_command_block_and_fires_command_finished() {
 }
 
 #[test]
+fn osc133_block_timestamps_use_caller_supplied_ms() {
+    let mut g = Scrollback::new(40, 6, 64);
+    feed_osc_text(&mut g, b"\x1b]133;A\x07$ \x1b]133;B\x07echo hi");
+    g.set_now_ms(1000);
+    feed_osc_text(&mut g, b"\x1b]133;C\x07hi");
+    g.set_now_ms(2500);
+    feed_osc_text(&mut g, b"\x1b]133;D;0\x07");
+    assert_eq!(g.blocks().len(), 1);
+    let block = &g.blocks()[0];
+    assert_eq!(block.started, Some(1000));
+    assert_eq!(block.finished, Some(2500));
+}
+
+#[test]
 fn osc133_end_on_pending_wrap_keeps_the_full_row() {
     let mut g = Scrollback::new(4, 4, 16);
     feed_osc_text(

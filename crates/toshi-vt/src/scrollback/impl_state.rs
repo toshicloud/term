@@ -108,6 +108,7 @@ impl Scrollback {
             blocks: Vec::new(),
             next_block_id: 1,
             open_block: None,
+            now_ms: 0,
             shell_redraws_prompt: PromptRedraw::True,
             semantic_content: SemanticContent::Output,
             prompt_redraw_start: None,

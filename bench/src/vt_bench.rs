@@ -5,7 +5,7 @@
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-use toshi_vt::{Scrollback, VtParser};
+use toshi_vt::{PackStats, Scrollback, VtParser};
 
 use crate::proc_stats::{current_rss_kib, current_vsz_kib};
 
@@ -107,17 +107,41 @@ pub(crate) fn bench_reflow(rows: usize) -> ReflowResult {
 }
 
 /// Multi-pane scrollback memory result.
+///
+/// `rss_kib` is measured *after* every pane has been through
+/// `Scrollback::compact_cold()`, i.e. the compressed (LZ4 cold-history
+/// packed) footprint; `rss_pre_pack_kib` is the RSS just before packing and
+/// `pack_stats` aggregates the per-pane `PackStats` returned by
+/// `compact_cold()`.
 #[derive(Clone, Copy, Debug)]
+// `rss_pre_pack_kib`/`pack_stats` are asserted in tests; surfacing them in
+// the printed report needs a `bench/src/main.rs` change (out of scope here).
+#[allow(dead_code)]
 pub(crate) struct MemoryResult {
     pub(crate) panes: usize,
     pub(crate) lines_per_pane: usize,
     pub(crate) duration: Duration,
     pub(crate) rss_kib: Option<u64>,
+    pub(crate) rss_pre_pack_kib: Option<u64>,
     pub(crate) vsz_kib: Option<u64>,
     pub(crate) rss_delta_kib: Option<i64>,
+    pub(crate) pack_stats: PackStats,
 }
 
-/// Scenario 4: feed panes independent panes and report process RSS
+/// Adds one pane's `PackStats` into an aggregate across panes.
+fn add_pack_stats(acc: &mut PackStats, stats: PackStats) {
+    acc.chunks_packed += stats.chunks_packed;
+    acc.cold_chunks += stats.cold_chunks;
+    acc.packed_chunks += stats.packed_chunks;
+    acc.raw_chunks += stats.raw_chunks;
+    acc.cold_rows += stats.cold_rows;
+    acc.raw_rows += stats.raw_rows;
+    acc.cold_body_bytes += stats.cold_body_bytes;
+    acc.raw_cells_bytes += stats.raw_cells_bytes;
+}
+
+/// Scenario 4: feed independent panes, pack every pane's cold history
+/// with `compact_cold()`, and report the compressed process RSS
 /// (VmRSS: on Linux; None/N/A elsewhere).
 pub(crate) fn bench_multi_pane_memory(panes: usize, lines_per_pane: usize) -> MemoryResult {
     let rss_before = current_rss_kib();
@@ -132,8 +156,14 @@ pub(crate) fn bench_multi_pane_memory(panes: usize, lines_per_pane: usize) -> Me
         parsers.push(parser);
         grids.push(grid);
     }
+    let rss_pre_pack_kib = current_rss_kib();
+    let mut pack_stats = PackStats::default();
+    for grid in &mut grids {
+        add_pack_stats(&mut pack_stats, grid.compact_cold());
+    }
     let retained: usize = grids.iter().map(|g| g.line_count() as usize).sum();
     std::hint::black_box(retained);
+    std::hint::black_box(pack_stats);
     let rss_kib = current_rss_kib();
     let vsz_kib = current_vsz_kib();
     let duration = start.elapsed();
@@ -143,7 +173,9 @@ pub(crate) fn bench_multi_pane_memory(panes: usize, lines_per_pane: usize) -> Me
         lines_per_pane,
         duration,
         rss_kib,
+        rss_pre_pack_kib,
         vsz_kib,
+        pack_stats,
         rss_delta_kib: match (rss_kib, rss_before) {
             (Some(after), Some(before)) => Some(after as i64 - before as i64),
             _ => None,
@@ -192,9 +224,19 @@ mod tests {
 
     #[test]
     fn memory_bench_reports_pane_counts() {
-        let result = bench_multi_pane_memory(3, 100);
-        assert_eq!(result.panes, 3);
-        assert_eq!(result.lines_per_pane, 100);
+        // 3000 lines/pane is well past the 256-row hot tail, so
+        // `compact_cold()` must actually pack cold chunks.
+        let result = bench_multi_pane_memory(2, 3000);
+        assert_eq!(result.panes, 2);
+        assert_eq!(result.lines_per_pane, 3000);
         assert_eq!(result.rss_delta_kib.is_some(), result.rss_kib.is_some());
+        assert_eq!(result.rss_pre_pack_kib.is_some(), result.rss_kib.is_some());
+        assert!(
+            result.pack_stats.chunks_packed > 0,
+            "compact_cold must pack cold chunks: {:?}",
+            result.pack_stats
+        );
+        assert!(result.pack_stats.cold_chunks > 0);
+        assert!(result.pack_stats.cold_body_bytes > 0);
     }
 }

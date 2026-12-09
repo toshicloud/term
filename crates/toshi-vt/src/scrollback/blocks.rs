@@ -50,11 +50,16 @@ pub(crate) struct OpenBlock {
     pub(crate) command_end: Option<GridPosition>,
     pub(crate) output_start: Option<GridPosition>,
     pub(crate) command: String,
-    pub(crate) started: Option<web_time::Instant>,
+    pub(crate) started: Option<u64>,
     pub(crate) cwd: String,
 }
 
 impl Scrollback {
+    /// Sets the caller-supplied monotonic clock (in milliseconds) used to timestamp OSC 133 command blocks.
+    pub fn set_now_ms(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
     /// Bytes after the OSC 133 command letter, e.g. `redraw=0;aid=1`.
     fn osc133_option_str(rest: &[u8]) -> &str {
         let rest = rest.get(1..).unwrap_or(&[]);
@@ -158,7 +163,7 @@ impl Scrollback {
                     open.command_end = Some(pos);
                     open.output_start = Some(pos);
                     open.command = command;
-                    open.started = Some(web_time::Instant::now());
+                    open.started = Some(self.now_ms);
                 }
                 self.pending_cmd = true;
             }
@@ -213,7 +218,7 @@ impl Scrollback {
                             cwd,
                             exit,
                             started: open.started,
-                            finished: Some(web_time::Instant::now()),
+                            finished: Some(self.now_ms),
                         });
                         self.next_block_id = self.next_block_id.saturating_add(1);
                         let mut total: usize = self.blocks.iter().map(block_bytes).sum();
