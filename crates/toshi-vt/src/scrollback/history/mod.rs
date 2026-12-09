@@ -49,7 +49,6 @@ pub(super) enum PackAsk {
     None,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 enum ChunkBody {
     Raw(Arc<Vec<Row>>),
     Packed(PackedChunk),
@@ -62,7 +61,6 @@ enum ChunkBody {
 
 /// Frozen, owned packing job. `serial` + `epoch` identify the exact chunk
 /// content that was frozen; the row copy is immutable and lives off-lock.
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) struct PackJob {
     pub store_id: u64,
     pub serial: u64,
@@ -76,7 +74,6 @@ pub(super) struct PackJob {
     pub caps: ChunkCaps,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) enum PackOutcome {
     Packed(PackedChunk),
     Cold {
@@ -91,7 +88,6 @@ pub(super) enum PackOutcome {
 /// Identity of a frozen chunk. `store_id` never repeats across rebuilds, so a
 /// stale job can never match a different store instance.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) struct PackId {
     pub store_id: u64,
     pub serial: u64,
@@ -99,7 +95,6 @@ pub(super) struct PackId {
     pub rows: u32,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) struct Packed {
     pub id: PackId,
     pub outcome: PackOutcome,
@@ -111,7 +106,6 @@ pub(super) struct Packed {
 /// Run an owned job outside any lock. Encodes, optionally compresses, and
 /// compares the final candidate **and** the intermediate packed candidate
 /// against the raw rows; keeps raw when neither wins.
-#[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
 pub(super) fn pack_job(job: PackJob) -> Packed {
     let caps = job.caps;
     let live: &[Row] = &job.raw[job.skip.min(job.raw.len() as u32) as usize..];
@@ -346,10 +340,6 @@ impl Iterator for DrainRows {
 /// equals raw live + packed + cold rows; `raw_dead_rows` is the physically
 /// retained evicted prefix of partially pruned chunks.
 #[derive(Debug, Default, Clone, Copy)]
-#[allow(
-    dead_code,
-    reason = "constructed only by the test-only accounting helper"
-)]
 pub(super) struct StoreAccounting {
     pub retained_rows: u32,
     pub raw_live_rows: u32,
@@ -379,6 +369,21 @@ pub(super) struct StoreAccounting {
     pub arc_vec_objects: usize,
     pub arc_backing_bytes_shared: u64,
     pub known_bytes_total: u64,
+}
+
+impl StoreAccounting {
+    pub(crate) fn to_pack_stats(&self, chunks_packed: usize) -> crate::PackStats {
+        crate::PackStats {
+            chunks_packed,
+            cold_chunks: self.cold_chunks,
+            packed_chunks: self.packed_chunks,
+            raw_chunks: self.raw_chunks,
+            cold_rows: self.cold_rows as usize,
+            raw_rows: (self.raw_live_rows + self.raw_dead_rows) as usize,
+            cold_body_bytes: self.cold_body_bytes as usize,
+            raw_cells_bytes: self.raw_cells_bytes as usize,
+        }
+    }
 }
 
 mod store;

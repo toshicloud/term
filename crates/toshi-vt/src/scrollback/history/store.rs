@@ -61,7 +61,6 @@ impl HistoryStore {
         self.len == 0
     }
 
-    #[allow(dead_code, reason = "called only from the cfg(test) lib.rs tests")]
     pub(crate) fn chunk_kinds(&self) -> (usize, usize, usize) {
         let mut raw = 0;
         let mut packed = 0;
@@ -326,10 +325,6 @@ impl HistoryStore {
 
     /// Two-phase packing, phase 1 (under the lock): freeze one bounded raw
     /// chunk that is fully outside `hot` into an owned immutable job.
-    #[allow(
-        dead_code,
-        reason = "convenience wrapper over begin_pack_bounded, called only from the cfg(test) lib.rs tests"
-    )]
     pub(crate) fn begin_pack(
         &mut self,
         hot: std::ops::Range<u32>,
@@ -436,7 +431,6 @@ impl HistoryStore {
     }
 
     /// Clear the in-flight marker for `serial`.
-    #[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
     pub(crate) fn clear_inflight(&mut self, serial: u64) {
         if self.inflight == Some(serial) {
             self.inflight = None;
@@ -454,7 +448,6 @@ impl HistoryStore {
     /// chunk. On rejection the whole `Packed` (candidate ownership) is handed
     /// back to the caller so it can be destroyed off-lock; on success the
     /// previous raw backing is returned for the same reason.
-    #[cfg_attr(not(test), allow(dead_code, reason = "tested in cfg(test)"))]
     #[allow(clippy::result_large_err, reason = "Err returns rejected Packed")]
     pub(crate) fn commit_packed(
         &mut self,
@@ -533,10 +526,6 @@ impl HistoryStore {
     /// - per-read decode scratch is transient and not retained storage.
     ///
     /// Logical rows are split into raw live/dead, packed and cold.
-    #[allow(
-        dead_code,
-        reason = "called only by the test-only history_accounting helper in lib.rs"
-    )]
     pub(crate) fn accounting(&self) -> StoreAccounting {
         let mut a = StoreAccounting {
             retained_rows: self.len_u32(),
