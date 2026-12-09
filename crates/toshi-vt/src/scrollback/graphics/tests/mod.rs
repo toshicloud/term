@@ -1,6 +1,23 @@
 use super::*;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
+/// Test-only stand-in for the old `base64::STANDARD` engine so sibling test
+/// modules keep calling `STANDARD.encode(..)` / `STANDARD.decode(..)`.
+struct Standard;
+
+const STANDARD: Standard = Standard;
+
+impl Standard {
+    fn encode<T: AsRef<[u8]>>(&self, input: T) -> String {
+        crate::base64_rfc4648::encode(input.as_ref())
+    }
+
+    fn decode<T: AsRef<[u8]>>(
+        &self,
+        input: T,
+    ) -> Result<Vec<u8>, crate::base64_rfc4648::DecodeError> {
+        crate::base64_rfc4648::decode(input.as_ref())
+    }
+}
 
 /// 4×2 RGB: R G B Y / C M W K (24 bytes).
 const RGB_4X2_B64: &str = "/wAAAP8AAAD///8AAP///wD/////AAAA";
@@ -53,6 +70,7 @@ fn reply_text(reply: &[Vec<u8>]) -> String {
         .collect()
 }
 
+#[cfg(feature = "graphics")]
 fn zlib(bytes: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
