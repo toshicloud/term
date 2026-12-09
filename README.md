@@ -6,17 +6,21 @@ from `trex-vt` for Toshi Workspace and general Rust consumers.
 
 `toshi-vt` parses VT/ANSI input into a cell grid with scrollback history,
 reflows soft-wrapped rows, and renders plain text, VT streams, or HTML. It is
-clockless (no wall-clock or timer dependencies in the parser) and contains no
-`unsafe` code.
+clockless and contains no
+`unsafe` code. There is no external `base64` crate dependency: the RFC 4648
+codec used internally is in-tree safe Rust.
 
 ## Feature flags
 
-The default feature set targets Toshi Workspace (`workspace-ui`):
+The default feature set is empty (minimal headless build); Toshi Workspace
+UI integration is opt-in:
 
 | Features | Use |
 |---|---|
-| `--all-features` (default: `workspace-ui`) | Full workspace UI integration. |
-| `--no-default-features` | Minimal headless / agent use — no workspace UI. |
+| `--no-default-features` (the default) | Minimal headless / agent use — no workspace UI. |
+| `--features workspace-ui` | Layout/paint workspace UI integration. |
+| `--features graphics` | Image support backed by `flate2`. |
+| `--all-features` | Everything above. |
 
 ```sh
 cargo test --no-default-features   # minimal headless build
@@ -35,7 +39,7 @@ visible tokens are never merged, and a `SanitizationReport` counts what was
 removed per category.
 
 ```rust
-use toshi_vt::formatter::{format_plain_sanitized, FormatScope, PlainFormatOptions};
+use toshi_vt::{FormatScope, PlainFormatOptions, format_plain_sanitized};
 
 let opts = PlainFormatOptions::default()
     .with_strip_hidden(true)
@@ -61,6 +65,12 @@ Benchmarks live in the excluded `bench/` crate:
 ```sh
 cd bench && cargo run --release -- --quick
 ```
+
+The multi-pane memory scenario feeds each pane, then calls
+`Scrollback::compact_cold()` on every pane so the reported RSS is the real
+compressed (LZ4 cold-history packed) footprint; the aggregated `PackStats`
+(chunks packed, cold/raw chunk and row counts, cold/raw byte sizes) is
+reported in `MemoryResult::pack_stats` (`bench/src/vt_bench.rs`).
 
 ## Fuzzing
 

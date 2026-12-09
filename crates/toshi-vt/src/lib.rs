@@ -25,7 +25,10 @@ pub use encode::{
     encode_decrpm, encode_focus, encode_key, encode_mouse, encode_paste, encode_size_report,
     paste_is_safe,
 };
-pub use formatter::{FormatKind, FormatOptions, FormatScope, format_scrollback};
+pub use formatter::{
+    FormatKind, FormatOptions, FormatScope, PlainFormatOptions, SanitizationReport,
+    format_plain_sanitized, format_scrollback,
+};
 pub use keys::*;
 #[cfg(feature = "workspace-ui")]
 pub use layout::{FloatingPane, FocusDir, PaneRect, PaneSnapshot, PaneTree, SplitDir};
@@ -36,7 +39,10 @@ pub use paint::{
 };
 pub use palette::{DEFAULT_ANSI, Palette};
 pub use parser::{VtParser, VtSink, find_special};
-pub use protocol::*;
+pub use protocol::{
+    AgentState, AgentStatus, ClipboardPolicy, ColorOverrides, HostEvent, Osc7501Command,
+    Osc7501Event, PackStats, TerminalEffect, format_osc_7501_reply, parse_osc_7501,
+};
 pub use scrollback::{
     GraphicsPolicy, OscCommand, Scrollback, SgrAttr, SharedRowPool, Tabstops, parse_osc, parse_sgr,
     parse_sgr_with_seps,
