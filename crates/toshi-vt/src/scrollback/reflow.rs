@@ -143,7 +143,7 @@ impl Scrollback {
         let blank_last_only = self.prompt_redraw_last_only();
         // Same width: rows are already laid out, so only move rows between the
         // screen, tail and history; retained (packed/cold) history is untouched.
-        let (discarded, retained_end) = if self.can_resize_rows_in_place(cols, rows, blank_from) {
+        let (discarded, retained_end) = if self.can_resize_rows_in_place(cols, blank_from) {
             self.resize_rows_in_place(rows, cursor_abs, blank_from, blank_last_only)
         } else {
             self.reflow_all(cols, rows, blank_from, blank_last_only, &mut points)
@@ -306,20 +306,20 @@ impl Scrollback {
         self.mark_full_dirty();
     }
 
-    /// Whether a resize can keep the existing row layout: same width, no
-    /// history row must be pulled back onto the screen, and no history row
-    /// needs the prompt-redraw wipe (retained history is never rewritten).
-    fn can_resize_rows_in_place(&self, cols: u16, rows: u16, blank_from: Option<u32>) -> bool {
+    /// Whether a resize can keep the existing row layout: same width and no
+    /// history row needs the prompt-redraw wipe (retained history is never
+    /// rewritten). Rows pulled back onto a taller screen come only from the
+    /// history tail (`pop_tail_rows`), so older packed/cold chunks survive.
+    fn can_resize_rows_in_place(&self, cols: u16, blank_from: Option<u32>) -> bool {
         let hist = self.history.len();
-        cols == self.cols
-            && (hist == 0 || self.screen.len() + self.reflow_tail.len() >= rows as usize)
-            && blank_from.is_none_or(|start| start as usize >= hist)
+        cols == self.cols && blank_from.is_none_or(|start| start as usize >= hist)
     }
 
     /// Height-only resize: same layout as a same-width reflow without
     /// draining or repacking history. Only top screen rows move into history
-    /// (shrinking above the cursor) and tail/padding rows join the screen
-    /// (growing). Returns `(discarded front rows, retained end)` in the
+    /// (shrinking above the cursor); growing pulls the newest history rows
+    /// back from the store tail, then tail/padding rows join the screen.
+    /// Returns `(discarded front rows, retained end)` in the
     /// pre-resize absolute row space.
     fn resize_rows_in_place(
         &mut self,
@@ -345,6 +345,19 @@ impl Scrollback {
                 }
             }
         }
+        // Growing past the live rows: the newest history rows return to the
+        // top of the screen (as a full reflow would place them). Absolute row
+        // indices are unchanged; only the history/screen boundary moves.
+        let short = rows.saturating_sub(live.len());
+        if short > 0 {
+            // History rows are compact; screen rows are full-width.
+            for mut row in self.history.pop_tail_rows(short).into_iter().rev() {
+                let full = self.take_full_buf(cols, Cell::EMPTY);
+                row.materialize(full);
+                live.push_front(row);
+            }
+        }
+        let hist = self.history.len();
         while live.len() < rows {
             let row = self.alloc_row(cols, Cell::EMPTY);
             live.push_back(row);

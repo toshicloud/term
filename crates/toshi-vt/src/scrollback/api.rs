@@ -482,7 +482,7 @@ impl Scrollback {
     pub fn pack_cold_history(&mut self, max_chunks: usize) -> crate::PackStats {
         let hot = self.cold_hot_range(PACK_HOT_TAIL_ROWS);
         let chunks_packed = self.pack_cold_chunks(hot, max_chunks);
-        self.pack_stats(chunks_packed)
+        self.history.accounting().to_pack_stats(chunks_packed)
     }
 
     /// Seals and trims history, then packs every eligible cold chunk.
@@ -499,20 +499,6 @@ impl Scrollback {
     /// Whether cold history is packed automatically on row commit.
     pub fn auto_pack_cold(&self) -> bool {
         self.auto_pack_cold
-    }
-
-    fn pack_stats(&self, chunks_packed: usize) -> crate::PackStats {
-        let a = self.history.accounting();
-        crate::PackStats {
-            chunks_packed,
-            cold_chunks: a.cold_chunks,
-            packed_chunks: a.packed_chunks,
-            raw_chunks: a.raw_chunks,
-            cold_rows: a.cold_rows as usize,
-            raw_rows: a.raw_live_rows as usize,
-            cold_body_bytes: usize::try_from(a.cold_body_bytes).unwrap_or(usize::MAX),
-            raw_cells_bytes: usize::try_from(a.raw_cells_bytes).unwrap_or(usize::MAX),
-        }
     }
 
     /// Recorded shell prompt marks.

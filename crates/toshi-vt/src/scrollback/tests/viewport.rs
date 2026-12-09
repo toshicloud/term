@@ -778,6 +778,46 @@ fn height_only_resize_keeps_packed_history_chunks_and_anchors() {
     assert_eq!(g.history_text(), text);
     assert_eq!((g.cursor.row, g.cursor.col), (7, 0));
     assert_eq!((g.scroll_top, g.scroll_bottom), (0, 7));
+    let (_, packed2, cold2) = g.history.chunk_kinds();
+    assert_eq!(
+        (packed2, cold2),
+        (packed0, cold0),
+        "height-only growth from the open tail must not repack history"
+    );
+    assert!(cold2 > 0, "cold chunks survive shrink + growth");
+    // Grow far enough to pull rows out of sealed packed/cold chunks: only the
+    // newest chunk(s) reached are decoded; every older chunk stays packed.
+    let pull = 600usize;
+    let rows_per_chunk = history::OPEN_MAX_ROWS;
+    g.resize(100, 8 + pull as u16);
+    let (raw3, packed3, cold3) = g.history.chunk_kinds();
+    assert_eq!(g.history.len(), hist0 as usize - pull);
+    assert!(cold3 > 0, "older cold chunks are preserved: {cold3}");
+    assert!(
+        packed3 + cold3 >= (packed0 + cold0).saturating_sub(pull.div_ceil(rows_per_chunk)),
+        "only tail chunks may be decoded: {:?} -> {:?}",
+        (packed0, cold0),
+        (raw3, packed3, cold3)
+    );
+    assert!(
+        raw3 <= 1,
+        "at most one partially consumed tail chunk turns raw"
+    );
+    assert!(g.history_text() == text, "growth moves rows, not text");
+    assert!(
+        g.line_text(0)
+            .starts_with(&format!("LINE {:05}", hist0 as usize - pull)),
+        "the newest history rows return to the top of the screen"
+    );
+    assert_eq!((g.cursor.row, g.cursor.col), (7 + pull as u16, 0));
+    // Shrinking back pushes the rows into fresh raw chunks; the preserved
+    // cold chunks are untouched and the full text round-trips.
+    g.resize(100, 8);
+    let (_, packed4, cold4) = g.history.chunk_kinds();
+    assert_eq!((packed4, cold4), (packed3, cold3));
+    assert_eq!(g.history.len() as u32, hist0);
+    assert_eq!(g.history_text(), text);
+    assert_eq!((g.cursor.row, g.cursor.col), (7, 0));
 }
 
 #[test]
