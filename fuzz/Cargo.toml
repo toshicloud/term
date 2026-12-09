@@ -1,0 +1,58 @@
+[workspace]
+
+[package]
+name = "toshi-vt-fuzz"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+toshi-vt = { path = "../crates/toshi-vt" }
+libfuzzer-sys = { version = "0.4", optional = true }
+
+[features]
+libfuzzer = ["dep:libfuzzer-sys"]
+
+[[bin]]
+name = "feed"
+path = "fuzz_targets/feed.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "resize"
+path = "fuzz_targets/resize.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "encode_paste"
+path = "fuzz_targets/encode_paste.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "vt_formatter"
+path = "fuzz_targets/vt_formatter.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "plain_sanitizer"
+path = "fuzz_targets/plain_sanitizer.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]

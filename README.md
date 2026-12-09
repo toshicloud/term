@@ -1,3 +1,87 @@
 # toshicloud/term (`toshi-vt`)
 
-Pure-Rust, `#![forbid(unsafe_code)]`, clockless virtual terminal (VT) parser, grid, reflow, scrollback, and stealth-text sanitization engine extracted from `trex-vt` for Toshi Workspace and general Rust consumers.
+Pure-Rust, `#![forbid(unsafe_code)]`, clockless virtual terminal (VT) parser,
+grid, reflow, scrollback, and stealth-text sanitization engine — extracted
+from `trex-vt` for Toshi Workspace and general Rust consumers.
+
+`toshi-vt` parses VT/ANSI input into a cell grid with scrollback history,
+reflows soft-wrapped rows, and renders plain text, VT streams, or HTML. It is
+clockless (no wall-clock or timer dependencies in the parser) and contains no
+`unsafe` code.
+
+## Feature flags
+
+The default feature set targets Toshi Workspace (`workspace-ui`):
+
+| Features | Use |
+|---|---|
+| `--all-features` (default: `workspace-ui`) | Full workspace UI integration. |
+| `--no-default-features` | Minimal headless / agent use — no workspace UI. |
+
+```sh
+cargo test --no-default-features   # minimal headless build
+cargo test --all-features          # full workspace build
+```
+
+## Stealth-text sanitization
+
+`format_plain_sanitized` renders scrollback to plain text while stripping
+concealed content: hidden (SGR 8) cells, low-contrast cells (WCAG 2.x ratio
+below the configured floor), invisible / zero-width / Default_Ignorable /
+Cf codepoints, bidi controls, Unicode tag-block codepoints, variation
+selectors, excess combining marks, and OSC 8 hyperlink metadata (plain text
+never emits URIs). Stripped cells are replaced with a space so adjacent
+visible tokens are never merged, and a `SanitizationReport` counts what was
+removed per category.
+
+```rust
+use toshi_vt::formatter::{format_plain_sanitized, FormatScope, PlainFormatOptions};
+
+let opts = PlainFormatOptions::default()
+    .with_strip_hidden(true)
+    .with_min_contrast_ratio(1.5)
+    .with_strip_invisible_unicode(true)
+    .with_strip_hyperlinks(true);
+
+let (text, report) = format_plain_sanitized(&scrollback, FormatScope::Viewport, &opts);
+
+if report.had_stealth_content() {
+    eprintln!("stripped {} stealth items", report.total_stripped());
+}
+```
+
+Defaults (`PlainFormatOptions::default()`) already enable trailing-space
+trimming, hidden-cell stripping, invisible-Unicode stripping, and hyperlink
+stripping, with a minimum contrast ratio of `1.5`.
+
+## Benchmarks
+
+Benchmarks live in the excluded `bench/` crate:
+
+```sh
+cd bench && cargo run --release -- --quick
+```
+
+## Fuzzing
+
+Deterministic seed-corpus tests live in the excluded `fuzz/` crate and run
+on stable:
+
+```sh
+cd fuzz && cargo test --lib
+```
+
+For continuous fuzzing with libFuzzer (nightly required):
+
+```sh
+cargo +nightly fuzz run <target> --features libfuzzer
+```
+
+## License
+
+Dual-licensed under either of:
+
+- Apache License, Version 2.0 (`LICENSE-APACHE`)
+- MIT License (`LICENSE-MIT`)
+
+at your option (`Apache-2.0 OR MIT`).

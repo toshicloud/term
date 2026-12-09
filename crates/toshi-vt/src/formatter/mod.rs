@@ -11,6 +11,7 @@ mod html;
 mod layout;
 mod options;
 mod plain;
+mod sanitize;
 mod sgr;
 #[cfg(test)]
 mod tests;
@@ -22,3 +23,4 @@ pub use document::format_scrollback;
 #[allow(unused_imports)]
 pub(crate) use document::format_snapshot;
 pub use options::{FormatKind, FormatOptions, FormatScope};
+pub use sanitize::{PlainFormatOptions, SanitizationReport, format_plain_sanitized};
