@@ -42,7 +42,7 @@ pub fn underline_color_at(entries: &[UnderlineColor], col: u16, row: u16) -> Opt
         .map(|i| entries[i].color)
 }
 
-/// Ghostty `colorToId(underline_color)`: missing/none → 0, else [`Rgb::color_to_id`].
+/// Ghostty `colorToId(underline_color)`: missing/none → 0, else [`crate::Rgb::color_to_id`].
 #[inline]
 pub fn underline_color_to_id(color: Option<crate::Rgb>) -> u32 {
     color.map(crate::Rgb::color_to_id).unwrap_or(0)

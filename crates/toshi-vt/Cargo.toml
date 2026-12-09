@@ -7,7 +7,10 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Pure-Rust, #![forbid(unsafe_code)], clockless VT parser, grid, reflow, and scrollback engine"
-include = ["src/**", "Cargo.toml", "README.md", "LICENSE-*"]
+readme = "../../README.md"
+keywords = ["terminal", "vt100", "ansi", "pty", "emulator"]
+categories = ["command-line-interface", "parsing"]
+include = ["src/**", "Cargo.toml", "LICENSE-*"]
 
 [dependencies]
 flate2 = { workspace = true, optional = true }

@@ -1,7 +1,7 @@
 //! Per-row dirty tracking for a grid of a fixed number of rows.
 //!
 //! The grid marks rows as it mutates them; a consumer calls
-//! [`DirtyTracker::take`] to learn which rows changed since its previous
+//! `DirtyTracker::take` to learn which rows changed since its previous
 //! `take`, then repaints only those.
 
 /// Which rows changed since the previous take.
