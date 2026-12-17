@@ -1,8 +1,14 @@
-# toshicloud/term (`toshi-vt`)
+# toshicloud/term (`toshi-vt`, `toshi-pty-holder`)
 
-Pure-Rust, `#![forbid(unsafe_code)]`, clockless virtual terminal (VT) parser,
-grid, reflow, scrollback, and stealth-text sanitization engine — extracted
-from `trex-vt` for Toshi Workspace and general Rust consumers.
+Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
+
+- **`toshi-vt`** (`crates/toshi-vt`): `#![forbid(unsafe_code)]`, clockless
+  virtual terminal (VT) parser, grid, reflow, scrollback, and stealth-text
+  sanitization engine — extracted from `trex-vt`.
+- **`toshi-pty-holder`** (`crates/toshi-pty-holder`): standalone per-PTY holder
+  library and binary owning an authoritative `toshi-vt` instance over a
+  private, token-authenticated Unix socket so terminal panes survive daemon
+  restarts (see [`crates/toshi-pty-holder/README.md`](crates/toshi-pty-holder/README.md)).
 
 `toshi-vt` parses VT/ANSI input into a cell grid with scrollback history,
 reflows soft-wrapped rows, and renders plain text, VT streams, or HTML. It is
