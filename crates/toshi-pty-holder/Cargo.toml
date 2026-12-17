@@ -1,0 +1,20 @@
+[package]
+name = "toshi-pty-holder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Standalone per-PTY holder process owning an authoritative toshi-vt terminal instance over a private Unix socket"
+readme = "README.md"
+keywords = ["pty", "terminal", "vt100", "tmux", "daemon"]
+categories = ["command-line-utilities", "command-line-interface"]
+include = ["src/**", "tests/**", "Cargo.toml", "README.md", "LICENSE-*"]
+
+[dependencies]
+libc.workspace = true
+toshi-vt = { path = "../toshi-vt", version = "0.1.0" }
+
+[lints]
+workspace = true

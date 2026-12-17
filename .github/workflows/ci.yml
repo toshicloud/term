@@ -18,9 +18,11 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: cargo test (no default features)
-        run: cargo test --no-default-features
+        run: cargo test --workspace --no-default-features
       - name: cargo test (all features)
-        run: cargo test --all-features
+        run: cargo test --workspace --all-features
+      - name: cargo test (doc)
+        run: cargo test --workspace --doc
 
   clippy:
     name: clippy
@@ -33,7 +35,13 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: cargo clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo doc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+      - name: cargo package (toshi-pty-holder)
+        run: cargo package -p toshi-pty-holder
 
   bench:
     name: bench build & quick test
