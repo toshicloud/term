@@ -25,7 +25,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::args::Args;
+use crate::args::{Args, Invocation};
 use crate::hardening::TOKEN_LEN;
 use crate::manifest::{Manifest, json_str};
 
@@ -39,14 +39,18 @@ type ChildEnv = Vec<(OsString, OsString)>;
 
 /// Runs the `toshi-pty-holder` process until its child exits or startup fails.
 ///
-/// Hardens the process, parses CLI arguments from [`std::env::args_os`], spawns the child on a
-/// new PTY, serves the authenticated Unix-socket protocol until exit, and terminates the process
-/// with an appropriate exit code (`0` after child exit, `1` on startup failure, `2` on invalid
-/// CLI arguments).
+/// Hardens the process, parses CLI arguments from [`std::env::args_os`], prints `toshi-pty-holder
+/// <version>` and exits `0` for `--version`/`-V`, spawns the child on a new PTY, serves the
+/// authenticated Unix-socket protocol until exit, and terminates the process with an appropriate
+/// exit code (`0` after child exit, `1` on startup failure, `2` on invalid CLI arguments).
 pub fn run() -> ! {
     hardening::harden_process();
-    let args = match Args::parse(std::env::args_os().skip(1)) {
-        Ok(a) => a,
+    let args = match Invocation::parse(std::env::args_os().skip(1)) {
+        Ok(Invocation::Run(a)) => a,
+        Ok(Invocation::Version) => {
+            print_version();
+            std::process::exit(0);
+        }
         Err(e) => {
             eprintln!("toshi-pty-holder: {e}");
             std::process::exit(2);
@@ -86,6 +90,13 @@ pub fn run() -> ! {
             std::process::exit(1);
         }
     }
+}
+
+/// Writes the `toshi-pty-holder <version>` line to stdout.
+fn print_version() {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "toshi-pty-holder {}", env!("CARGO_PKG_VERSION"));
+    let _ = out.flush();
 }
 
 /// Takes ownership of `--ready-fd` and keeps it out of the child (`FD_CLOEXEC`).
