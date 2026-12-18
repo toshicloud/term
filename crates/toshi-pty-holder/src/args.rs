@@ -127,8 +127,18 @@ fn dims(flag: &str, v: &str) -> Result<u16, String> {
     Ok(n)
 }
 
-impl Args {
+/// A parsed command line.
+pub(crate) enum Invocation {
+    /// Run the holder with these arguments.
+    Run(Args),
+    /// Print the version and exit successfully.
+    Version,
+}
+
+impl Invocation {
     /// Parses the arguments after the program name.
+    ///
+    /// `--version` or `-V` anywhere before `--` asks for the version line instead of a run.
     pub(crate) fn parse<I: IntoIterator<Item = OsString>>(argv: I) -> Result<Self, String> {
         let mut it = argv.into_iter();
         let mut pane_id = None;
@@ -151,6 +161,9 @@ impl Args {
             if flag == b"--" {
                 cmd.extend(it.by_ref());
                 break;
+            }
+            if flag == b"--version" || flag == b"-V" {
+                return Ok(Self::Version);
             }
             if flag == b"--sandboxed" {
                 sandboxed = true;
@@ -203,7 +216,7 @@ impl Args {
         if token_fd < 0 || ready_fd.is_some_and(|fd| fd < 0 || fd == token_fd) {
             return Err("--token-fd/--ready-fd: invalid descriptor".to_string());
         }
-        Ok(Self {
+        Ok(Self::Run(Args {
             pane_id,
             state_dir: state_dir.ok_or("--state-dir is required")?,
             sock_dir: sock_dir.ok_or("--sock-dir is required")?,
@@ -219,7 +232,7 @@ impl Args {
             sandboxed,
             no_os_sandbox,
             cmd,
-        })
+        }))
     }
 }
 
@@ -252,6 +265,14 @@ mod tests {
         "3",
     ];
 
+    fn parse_args(v: &[&str]) -> Args {
+        match Invocation::parse(os(v)) {
+            Ok(Invocation::Run(a)) => a,
+            Ok(Invocation::Version) => panic!("unexpected --version"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
     #[test]
     fn parses_full_command_line() {
         let mut v = BASE.to_vec();
@@ -265,11 +286,7 @@ mod tests {
             "-c",
             "--x",
         ]);
-        let a = Args::parse(os(&v)).map_err(|e| e.to_string());
-        let a = match a {
-            Ok(a) => a,
-            Err(e) => panic!("{e}"),
-        };
+        let a = parse_args(&v);
         assert_eq!(a.pane_id, "p1");
         assert_eq!((a.cols, a.rows), (80, 24));
         assert!(a.sandboxed);
@@ -282,10 +299,26 @@ mod tests {
     fn rejects_bad_values() {
         let mut v = BASE.to_vec();
         v[1] = "../evil";
-        assert!(Args::parse(os(&v)).is_err());
+        assert!(Invocation::parse(os(&v)).is_err());
         let mut v = BASE.to_vec();
         v[15] = "everyone";
-        assert!(Args::parse(os(&v)).is_err());
-        assert!(Args::parse(os(&BASE[..16])).is_err());
+        assert!(Invocation::parse(os(&v)).is_err());
+        assert!(Invocation::parse(os(&BASE[..16])).is_err());
+    }
+
+    #[test]
+    fn version_flags_short_circuit_parsing() {
+        for v in [&["--version"][..], &["-V"][..]] {
+            assert!(matches!(Invocation::parse(os(v)), Ok(Invocation::Version)));
+        }
+        let mut v = vec!["--version"];
+        v.extend_from_slice(BASE);
+        assert!(matches!(
+            Invocation::parse(os(&v)),
+            Ok(Invocation::Version)
+        ));
+        let mut v = BASE.to_vec();
+        v.extend(["--", "--version"]);
+        assert_eq!(parse_args(&v).cmd, os(&["--version"]));
     }
 }

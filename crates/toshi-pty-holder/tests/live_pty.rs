@@ -365,6 +365,19 @@ fn attention_is(state: u8, msg: &'static str) -> impl FnMut(u8, &[u8]) -> bool {
 }
 
 #[test]
+fn version_flags_print_version_and_exit_zero() {
+    for flag in ["--version", "-V"] {
+        let out = must(Command::new(BIN).arg(flag).output(), "run holder");
+        assert!(out.status.success(), "{flag}: status {}", out.status);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "toshi-pty-holder 0.1.1\n",
+            "{flag}"
+        );
+    }
+}
+
+#[test]
 fn output_read_screen_and_reconnect_snapshot_keep_attention() {
     let mut h = spawn(Spawn::default());
     let mut c = connect(&h.sock);
