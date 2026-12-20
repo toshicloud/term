@@ -1,4 +1,4 @@
-# toshicloud/term (`toshi-vt`, `toshi-pty-holder`, `toshi-pty-exec`)
+# toshicloud/term (`toshi-vt`, `toshi-pty-holder`, `toshi-pty-exec`, `toshi-text-sanitize`)
 
 Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
 
@@ -12,6 +12,10 @@ Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
 - **[`toshi-pty-exec`](crates/toshi-pty-exec/README.md)**: standalone Unix PTY
   I/O, process-group supervision, and bounded output capture with optional
   redaction and private file-backed storage.
+- **[`toshi-text-sanitize`](crates/toshi-text-sanitize/README.md)**:
+  zero-dependency (`std`-only, `#![forbid(unsafe_code)]`) VT500/ECMA-48 escape
+  sequence and invisible-Unicode text sanitizer with a zero-copy `Cow` fast
+  path.
 
 `toshi-vt` parses VT/ANSI input into a cell grid with scrollback history,
 reflows soft-wrapped rows, and renders plain text, VT streams, or HTML. It is
