@@ -1,4 +1,4 @@
-# toshicloud/term (`toshi-vt`, `toshi-pty-holder`)
+# toshicloud/term (`toshi-vt`, `toshi-pty-holder`, `toshi-pty-exec`)
 
 Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
 
@@ -9,6 +9,9 @@ Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
   library and binary owning an authoritative `toshi-vt` instance over a
   private, token-authenticated Unix socket so terminal panes survive daemon
   restarts (see [`crates/toshi-pty-holder/README.md`](crates/toshi-pty-holder/README.md)).
+- **[`toshi-pty-exec`](crates/toshi-pty-exec/README.md)**: standalone Unix PTY
+  I/O, process-group supervision, and bounded output capture with optional
+  redaction and private file-backed storage.
 
 `toshi-vt` parses VT/ANSI input into a cell grid with scrollback history,
 reflows soft-wrapped rows, and renders plain text, VT streams, or HTML. It is
