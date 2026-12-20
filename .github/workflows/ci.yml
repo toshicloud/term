@@ -42,6 +42,8 @@ jobs:
         run: cargo doc --workspace --no-deps
       - name: cargo package (toshi-pty-holder)
         run: cargo package -p toshi-pty-holder
+      - name: cargo package (toshi-pty-exec)
+        run: cargo package -p toshi-pty-exec
 
   bench:
     name: bench build & quick test
