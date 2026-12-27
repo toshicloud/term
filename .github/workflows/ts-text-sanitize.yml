@@ -1,0 +1,54 @@
+name: TS text-sanitize
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ts-text-sanitize:
+    name: ts text-sanitize
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ts/text-sanitize
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ts/text-sanitize/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Verify committed dist
+        run: npm run check:dist
+      - name: Node 24 ESM import smoke test
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import {
+              createTerminalSanitizer,
+              sanitizeExternalUrl,
+              sanitizeHttpsUrl,
+              sanitizeTerminalOutput,
+              sanitizeText,
+            } from "./dist/index.js";
+
+            assert.equal(sanitizeText("\u001b[31mred\u001b[0m"), "red");
+            assert.equal(sanitizeTerminalOutput("a\nb\tc\r"), "a\nb\tc");
+            assert.equal(sanitizeExternalUrl("javascript:alert(1)"), null);
+            assert.equal(sanitizeHttpsUrl("https://example.com/x"), "https://example.com/x");
+            const stream = createTerminalSanitizer();
+            assert.equal(stream.push("\u001b[3"), "");
+            assert.equal(stream.push("1mok\u001b[0m"), "ok");
+            assert.equal(stream.flush(), "");
+          '
