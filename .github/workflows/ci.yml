@@ -46,6 +46,8 @@ jobs:
         run: cargo package -p toshi-pty-exec
       - name: cargo package (toshi-text-sanitize)
         run: cargo package -p toshi-text-sanitize
+      - name: cargo package (toshi-vt-ratatui)
+        run: cargo package -p toshi-vt-ratatui
 
   bench:
     name: bench build & quick test

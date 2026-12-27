@@ -1,4 +1,4 @@
-# toshicloud/term (`toshi-vt`, `toshi-pty-holder`, `toshi-pty-exec`, `toshi-text-sanitize`)
+# toshicloud/term (`toshi-vt`, `toshi-vt-ratatui`, `toshi-pty-holder`, `toshi-pty-exec`, `toshi-text-sanitize`)
 
 Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
 
@@ -16,6 +16,11 @@ Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
   zero-dependency (`std`-only, `#![forbid(unsafe_code)]`) VT500/ECMA-48 escape
   sequence and invisible-Unicode text sanitizer with a zero-copy `Cow` fast
   path.
+- **[`toshi-vt-ratatui`](crates/toshi-vt-ratatui/README.md)**:
+  `ratatui-core` embedded terminal widget backed by `toshi-vt` and
+  `toshi-text-sanitize`, with 24-byte inline `CellGlyph`, incremental dirty-row
+  viewport diffing, `SnapshotWidget`, paste sanitization, and `crossterm` key
+  encoding (keeping core `toshi-vt` free of `ratatui` and `crossterm`).
 
 `toshi-vt` parses VT/ANSI input into a cell grid with scrollback history,
 reflows soft-wrapped rows, and renders plain text, VT streams, or HTML. It is
