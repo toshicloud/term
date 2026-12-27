@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::args::{OwnerKind, ShareMode};
 
 /// Maximum JSON manifest size accepted by [`Manifest::from_json`].
-const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 /// Maximum JSON nesting depth accepted when skipping unknown fields.
 const MAX_JSON_DEPTH: usize = 16;
 
@@ -336,6 +336,9 @@ impl<'a> JsonParser<'a> {
             .b
             .get(self.pos..self.pos + 4)
             .ok_or_else(|| invalid_json("truncated \\u escape"))?;
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return Err(invalid_json("invalid \\u hex digits"));
+        }
         let text =
             std::str::from_utf8(slice).map_err(|_| invalid_json("invalid \\u escape bytes"))?;
         self.pos += 4;
@@ -354,18 +357,30 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_int_token(&mut self) -> io::Result<&'a str> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
+    fn consume_int_digits(&mut self, missing_msg: &'static str) -> io::Result<()> {
+        if self.peek() == Some(b'0') {
             self.pos += 1;
+            if matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(invalid_json("leading zero in number"));
+            }
+            return Ok(());
         }
         let digits_start = self.pos;
         while let Some(b'0'..=b'9') = self.peek() {
             self.pos += 1;
         }
         if self.pos == digits_start {
-            return Err(invalid_json("expected integer"));
+            return Err(invalid_json(missing_msg));
         }
+        Ok(())
+    }
+
+    fn parse_int_token(&mut self) -> io::Result<&'a str> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        self.consume_int_digits("expected integer")?;
         let token = &self.s[start..self.pos];
         if matches!(self.peek(), Some(b'.' | b'e' | b'E')) {
             return Err(invalid_json("expected integer, got float"));
@@ -453,13 +468,7 @@ impl<'a> JsonParser<'a> {
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        let d = self.pos;
-        while let Some(b'0'..=b'9') = self.peek() {
-            self.pos += 1;
-        }
-        if self.pos == d {
-            return Err(invalid_json("invalid number"));
-        }
+        self.consume_int_digits("invalid number")?;
         if self.peek() == Some(b'.') {
             self.pos += 1;
             let f = self.pos;
@@ -587,7 +596,36 @@ mod tests {
         assert!(Manifest::from_json(r#"{"owner_kind":"root"}"#).is_err());
         assert!(Manifest::from_json(r#"{"cols":80} trailing"#).is_err());
         assert!(Manifest::from_json(r#"{"cols":80.5}"#).is_err());
+        assert!(Manifest::from_json(r#"{"cols":01}"#).is_err());
+        assert!(Manifest::from_json(r#"{"exit_code":-01}"#).is_err());
+        assert!(Manifest::from_json(r#"{"extra":01}"#).is_err());
+        assert!(Manifest::from_json(r#"{"extra":00.5}"#).is_err());
+        assert!(Manifest::from_json(r#"{"title":"\u+041"}"#).is_err());
+        assert!(Manifest::from_json(r#"{"title":"\u-041"}"#).is_err());
         assert!(Manifest::from_json(r#"{"title":"\uD83D"}"#).is_err());
+
+        // Valid zero/negative-zero/leading-zero-fraction numbers remain accepted.
+        let zeros = match Manifest::from_json(r#"{"exit_code":0,"extra":[0,-0,0.5,0e1]}"#) {
+            Ok(v) => v,
+            Err(e) => panic!("valid zero forms failed: {e}"),
+        };
+        assert_eq!(zeros.exit_code, 0);
+
+        // Escaped u16::MAX-byte title exceeding 64 KiB round-trips within MAX_MANIFEST_BYTES.
+        let escaped_title = "\"".repeat(usize::from(u16::MAX));
+        let big = Manifest {
+            pane_id: "p_big".into(),
+            title: escaped_title,
+            ..Manifest::default()
+        };
+        let big_json = big.to_json();
+        assert!(big_json.len() > 64 * 1024);
+        assert!(big_json.len() <= MAX_MANIFEST_BYTES);
+        let parsed = match Manifest::from_json(&big_json) {
+            Ok(v) => v,
+            Err(e) => panic!("large escaped manifest failed: {e}"),
+        };
+        assert_eq!(parsed, big);
     }
 
     #[test]

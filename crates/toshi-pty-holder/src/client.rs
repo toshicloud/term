@@ -7,7 +7,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
@@ -347,19 +347,78 @@ pub fn lock_held(dirs: &Dirs, pane_id: &str) -> io::Result<bool> {
     }
 }
 
-/// Removes a dead holder's state files and socket path.
+/// Opens (or creates `0600`) `<pane_id>.lock` and takes a non-blocking exclusive `flock`.
 ///
-/// Does nothing while `<pane_id>.lock` is held or its lock status cannot be verified.
-pub fn remove_dead_files(dirs: &Dirs, pane_id: &str, sock_path: Option<&Path>) {
-    if !matches!(lock_held(dirs, pane_id), Ok(false)) {
-        return;
+/// Returns `Ok(Some(file))` when acquired, `Ok(None)` when another open file description holds the
+/// lock, or `Err` on other I/O errors (for example missing `state_dir`).
+fn try_lock_for_cleanup(dirs: &Dirs, pane_id: &str) -> io::Result<Option<File>> {
+    let path = dirs.state_file(pane_id, "lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(path)?;
+    // SAFETY: `file` owns a valid open descriptor for the duration of the call.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        return Ok(Some(file));
     }
-    for ext in ["token", "json", "json.tmp", "token.tmp", "lock"] {
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Ok(None)
+    } else {
+        Err(err)
+    }
+}
+
+fn is_unix_socket(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+fn remove_socket_if_owned(path: &Path) {
+    if is_unix_socket(path) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn matches_pane_socket(dirs: &Dirs, pane_id: &str, candidate: &Path) -> bool {
+    let expected = dirs.sock_path(pane_id);
+    if candidate == expected {
+        return true;
+    }
+    if candidate.file_name() != expected.file_name() {
+        return false;
+    }
+    let (Some(cand_parent), Some(exp_parent)) = (candidate.parent(), expected.parent()) else {
+        return false;
+    };
+    match (fs::canonicalize(cand_parent), fs::canonicalize(exp_parent)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Removes a dead holder's state files and socket path while holding an exclusive `flock` on
+/// `<pane_id>.lock`.
+///
+/// The lock file itself is intentionally kept so concurrent starters and cleaners always
+/// synchronize on the same inode. Only Unix sockets matching `dirs.sock_path(pane_id)` are ever
+/// unlinked; unrelated sockets and regular files are left untouched.
+pub fn remove_dead_files(dirs: &Dirs, pane_id: &str, sock_path: Option<&Path>) {
+    let Ok(Some(_lock)) = try_lock_for_cleanup(dirs, pane_id) else {
+        return;
+    };
+    for ext in ["token", "json", "json.tmp", "token.tmp"] {
         let _ = fs::remove_file(dirs.state_file(pane_id, ext));
     }
-    let _ = fs::remove_file(dirs.sock_path(pane_id));
-    if let Some(sock) = sock_path {
-        let _ = fs::remove_file(sock);
+    remove_socket_if_owned(&dirs.sock_path(pane_id));
+    if let Some(sock) = sock_path
+        && matches_pane_socket(dirs, pane_id, sock)
+    {
+        remove_socket_if_owned(sock);
     }
 }
 
@@ -646,13 +705,9 @@ pub fn spawn_managed_holder(
     }
     let child = ChildGuard(cmd.spawn()?);
     drop((token_r, ready_w));
-    let mut token_pipe = File::from(token_w);
-    let wrote = token_pipe
-        .write_all(token)
-        .and_then(|()| token_pipe.write_all(&env));
-    drop(token_pipe);
-    wrote?;
-    let line = read_ready_line(ready_r, ready_timeout)?;
+    let deadline = Instant::now() + ready_timeout;
+    write_pipe_with_deadline(token_w, &[token, &env], deadline)?;
+    let line = read_ready_line(ready_r, deadline)?;
     let ready = parse_ready(&line, &dirs.sock_path(&spec.pane_id))?;
     Ok(SpawnedHolder {
         ready,
@@ -660,13 +715,79 @@ pub fn spawn_managed_holder(
     })
 }
 
-fn read_ready_line(fd: OwnedFd, timeout: Duration) -> io::Result<String> {
-    let deadline = Instant::now() + timeout;
+/// Writes `chunks` sequentially to `fd` using non-blocking I/O and `poll(POLLOUT)` bounded by
+/// `deadline`, closing `fd` before returning so the holder observes EOF.
+fn write_pipe_with_deadline(fd: OwnedFd, chunks: &[&[u8]], deadline: Instant) -> io::Result<()> {
+    crate::hardening::set_nonblocking(fd.as_raw_fd())?;
+    let mut file = File::from(fd);
+    for chunk in chunks {
+        let mut off = 0usize;
+        while off < chunk.len() {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "holder did not read token pipe in time",
+                ));
+            }
+            let left = deadline.saturating_duration_since(now);
+            let mut pfd = libc::pollfd {
+                fd: file.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: `pfd` points to one valid `pollfd` struct for the duration of the call.
+            let rc =
+                unsafe { libc::poll(&mut pfd, 1, left.as_millis().min(i32::MAX as u128) as i32) };
+            if rc == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "holder did not read token pipe in time",
+                ));
+            }
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if pfd.revents & libc::POLLNVAL != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "token pipe descriptor invalid",
+                ));
+            }
+            match file.write(&chunk[off..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "short write to token pipe",
+                    ));
+                }
+                Ok(n) => off += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_ready_line(fd: OwnedFd, deadline: Instant) -> io::Result<String> {
     let mut file = File::from(fd);
     let mut line = Vec::new();
     let mut buf = [0u8; 512];
     while !line.contains(&b'\n') {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "holder wrote no ready line in time",
+            ));
+        }
+        let left = deadline.saturating_duration_since(now);
         let mut pfd = libc::pollfd {
             fd: file.as_raw_fd(),
             events: libc::POLLIN,
@@ -893,7 +1014,9 @@ pub fn discover(dirs: &Dirs) -> Vec<Found> {
                 remove_dead_files(
                     dirs,
                     pane_id,
-                    sock_path.as_deref().filter(|p| sock_in_private_dir(p)),
+                    sock_path.as_deref().filter(|p| {
+                        sock_in_private_dir(p) && matches_pane_socket(dirs, pane_id, p)
+                    }),
                 );
                 continue;
             }
@@ -1262,15 +1385,18 @@ mod tests {
 
         let dead_id = "p_dead";
         let dead_sock = fx.dirs.sock_path(dead_id);
+        let dead_lock_path = fx.dirs.state_file(dead_id, "lock");
         must(
             write_token(&fx.dirs, dead_id, &[0xBBu8; TOKEN_LEN]),
             "dead tok",
         );
-        must(fs::write(&dead_sock, b""), "dead sock");
-        must(
-            fs::write(fx.dirs.state_file(dead_id, "lock"), b""),
-            "dead lock",
+        let dead_listener = must(
+            std::os::unix::net::UnixListener::bind(&dead_sock),
+            "dead sock",
         );
+        drop(dead_listener);
+        must(fs::write(&dead_lock_path, b""), "dead lock");
+        let dead_lock_ino = must(fs::symlink_metadata(&dead_lock_path), "dead lock meta").ino();
         let dead_manifest = Manifest {
             pane_id: dead_id.to_owned(),
             sock_path: dead_sock.to_string_lossy().into_owned(),
@@ -1290,14 +1416,23 @@ mod tests {
         assert_eq!(found[0].token, live_tok);
         assert_eq!(found[0].sock_path, live_sock);
 
-        // Live files remain intact; dead files were cleaned up.
+        // Live files remain intact; dead state/socket were cleaned up while keeping the lock inode.
         assert!(fx.dirs.state_file(live_id, "json").exists());
         assert!(fx.dirs.state_file(live_id, "token").exists());
         assert!(!fx.dirs.state_file(dead_id, "json").exists());
         assert!(!fx.dirs.state_file(dead_id, "token").exists());
-        assert!(!fx.dirs.state_file(dead_id, "lock").exists());
         assert!(!dead_sock.exists());
+        assert_eq!(
+            must(fs::symlink_metadata(&dead_lock_path), "lock kept").ino(),
+            dead_lock_ino,
+            "lock inode must remain intact for race-free synchronization"
+        );
 
+        let live_lock_ino = must(
+            fs::symlink_metadata(fx.dirs.state_file(live_id, "lock")),
+            "live lock meta",
+        )
+        .ino();
         remove_dead_files(&fx.dirs, live_id, Some(&live_sock));
         assert!(
             fx.dirs.state_file(live_id, "json").exists(),
@@ -1316,6 +1451,117 @@ mod tests {
         }
         remove_dead_files(&fx.dirs, live_id, Some(&live_sock));
         assert!(!fx.dirs.state_file(live_id, "json").exists());
+        assert_eq!(
+            must(
+                fs::symlink_metadata(fx.dirs.state_file(live_id, "lock")),
+                "live lock kept",
+            )
+            .ino(),
+            live_lock_ino,
+            "lock inode must remain intact after cleanup"
+        );
+    }
+
+    #[test]
+    fn remove_dead_files_never_unlinks_foreign_socket_or_regular_file() {
+        let fx = Scratch::new();
+        must(fx.dirs.ensure(), "dirs");
+
+        // (a) Dead pane manifest points at another live pane's Unix socket.
+        let live_id = "p_victim";
+        let live_sock = fx.dirs.sock_path(live_id);
+        let _live_listener = must(
+            std::os::unix::net::UnixListener::bind(&live_sock),
+            "bind live sock",
+        );
+        let _live_lock = must(
+            crate::manifest::acquire_lock(&fx.dirs.state_dir, live_id),
+            "acquire live lock",
+        );
+
+        let dead_foreign_id = "p_dead_foreign";
+        must(
+            write_token(&fx.dirs, dead_foreign_id, &[0x11u8; TOKEN_LEN]),
+            "write token",
+        );
+        let foreign_manifest = Manifest {
+            pane_id: dead_foreign_id.to_owned(),
+            sock_path: live_sock.to_string_lossy().into_owned(),
+            ..Manifest::default()
+        };
+        must(
+            foreign_manifest.write_atomic(&fx.dirs.state_dir),
+            "write foreign manifest",
+        );
+
+        // (b) Dead pane points at a regular file sitting at its socket path and in runtime dir.
+        let dead_reg_id = "p_dead_reg";
+        let dead_reg_sock = fx.dirs.sock_path(dead_reg_id);
+        must(fs::write(&dead_reg_sock, b"keep-me"), "write regular file");
+        let reg_manifest = Manifest {
+            pane_id: dead_reg_id.to_owned(),
+            sock_path: dead_reg_sock.to_string_lossy().into_owned(),
+            ..Manifest::default()
+        };
+        must(
+            reg_manifest.write_atomic(&fx.dirs.state_dir),
+            "write reg manifest",
+        );
+
+        let _ = discover(&fx.dirs);
+        remove_dead_files(&fx.dirs, dead_foreign_id, Some(&live_sock));
+        remove_dead_files(&fx.dirs, dead_reg_id, Some(&dead_reg_sock));
+
+        assert!(live_sock.exists(), "foreign live socket must survive");
+        assert!(dead_reg_sock.exists(), "regular file must survive");
+        assert_eq!(must(fs::read(&dead_reg_sock), "read regular"), b"keep-me");
+        assert!(!fx.dirs.state_file(dead_foreign_id, "json").exists());
+        assert!(!fx.dirs.state_file(dead_reg_id, "json").exists());
+        assert!(fx.dirs.state_file(dead_foreign_id, "lock").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_holder_with_timeout_bounds_stalled_token_pipe_write() {
+        let fx = Scratch::new();
+        must(fx.dirs.ensure(), "dirs");
+        let script = fx.root.join("stalled-holder");
+        must(fs::write(&script, "#!/bin/sh\nsleep 30\n"), "write script");
+        must(
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)),
+            "chmod",
+        );
+        // 32-byte token + 65,536-byte encoded env block exceeds Linux's 64 KiB pipe buffer.
+        let val_len = MAX_CHILD_ENV_BYTES - 4 - 4 - 1 - 4;
+        let spec = SpawnSpec {
+            pane_id: "p_stall".into(),
+            cols: 80,
+            rows: 24,
+            owner_kind: OwnerKind::Agent,
+            owner_principal_id: "agent-1".into(),
+            share_mode: ShareMode::UserOnly,
+            env: vec![("K".into(), "x".repeat(val_len))],
+            ..SpawnSpec::default()
+        };
+        assert!(must(encode_child_env(&spec.env), "encode env").len() == MAX_CHILD_ENV_BYTES);
+        let token = [0x5Au8; TOKEN_LEN];
+        let start = Instant::now();
+        let err = match spawn_holder_with_timeout(
+            &script,
+            &fx.dirs,
+            &spec,
+            &token,
+            Duration::from_millis(200),
+        ) {
+            Ok(_) => panic!("stalled token pipe write must time out"),
+            Err(e) => e,
+        };
+        let elapsed = start.elapsed();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut, "err={err}");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "timed out too slowly: {elapsed:?}"
+        );
     }
 
     #[cfg(target_os = "linux")]
