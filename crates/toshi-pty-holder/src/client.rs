@@ -1242,13 +1242,15 @@ mod tests {
                 .sock_dir
                 .to_string_lossy()
                 .starts_with(&format!("/tmp/tp-{}-", u32::MAX)),
-            "{:?}",
-            fallback.sock_dir
+            "fallback sock_dir must start with /tmp/tp-<uid>-"
         );
         for dirs in [&a, &b, &fallback] {
             let sock = dirs.sock_path("p_0123456789abcdef");
             let len = sock.as_os_str().as_encoded_bytes().len();
-            assert!(len <= MAX_SOCK_PATH, "{} is {len} bytes", sock.display());
+            assert!(
+                len <= MAX_SOCK_PATH,
+                "sock_path exceeds MAX_SOCK_PATH: {len}"
+            );
         }
     }
 
