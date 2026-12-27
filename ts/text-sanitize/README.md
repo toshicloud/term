@@ -21,10 +21,10 @@ sanitizeExternalUrl("https://example.com"); // "https://example.com/"
 sanitizeHttpsUrl("javascript:alert(1)"); // null
 
 const stream = createTerminalSanitizer();
-stream.push("\x1b[3");
-stream.push("1mred");
-stream.push("\x1b[0m");
-stream.flush(); // "red"
+stream.push("\x1b[3"); // ""
+stream.push("1mred"); // "red"
+stream.push("\x1b[0m"); // ""
+stream.flush(); // ""
 ```
 
 `sanitizeText` and `sanitizeTerminalOutput` preserve `\n` and `\t`, drop `\r` and every other control character, and remove invisible format characters. `createTerminalSanitizer` produces the same output across arbitrary streaming chunk boundaries.

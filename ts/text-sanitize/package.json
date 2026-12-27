@@ -29,7 +29,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check:dist": "npm run build && git diff --exit-code dist/"
+    "check:dist": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && npm run build && node -e \"const {execFileSync}=require('node:child_process'); const out=execFileSync('git',['status','--porcelain','--','dist'],{encoding:'utf8'}).trim(); if(out){console.error(out);process.exit(1)}\""
   },
   "devDependencies": {
     "@types/node": "24.19.2",
