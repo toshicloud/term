@@ -10,13 +10,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::proto::{self, ScreenResult};
 
 /// Smallest allowed terminal column count.
-pub(crate) const MIN_COLS: u16 = 1;
+pub const MIN_COLS: u16 = 1;
 /// Smallest allowed terminal row count.
-pub(crate) const MIN_ROWS: u16 = 1;
+pub const MIN_ROWS: u16 = 1;
 /// Largest allowed terminal column count (`CVE-2024-37535` allocation cap).
-pub(crate) const MAX_COLS: u16 = 1024;
+pub const MAX_COLS: u16 = 1024;
 /// Largest allowed terminal row count (`CVE-2024-37535` allocation cap).
-pub(crate) const MAX_ROWS: u16 = 512;
+pub const MAX_ROWS: u16 = 512;
 /// Hard byte cap on any VT query reply written back to the PTY master.
 pub(crate) const MAX_VT_REPLY_BYTES: usize = 64;
 
@@ -169,7 +169,7 @@ pub(crate) fn run_read_screen_guarded(
             eprintln!("toshi-pty-holder: read_screen panicked; returning error screen reply");
             ScreenResult {
                 req_id,
-                msg: "internal error: terminal screen formatting failed".to_owned(),
+                message: "internal error: terminal screen formatting failed".to_owned(),
                 ..ScreenResult::default()
             }
         }
@@ -298,7 +298,11 @@ mod tests {
 
         let screen = run_read_screen_guarded(42, || panic!("simulated read_screen panic"));
         assert_eq!(screen.req_id, 42);
-        assert!(screen.msg.contains("formatting failed"), "{}", screen.msg);
+        assert!(
+            screen.message.contains("formatting failed"),
+            "{}",
+            screen.message
+        );
 
         assert!(!run_resize_guarded(|| panic!("simulated resize panic")));
         assert!(run_resize_guarded(|| {}));

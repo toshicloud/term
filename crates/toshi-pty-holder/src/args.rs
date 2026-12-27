@@ -4,24 +4,26 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Who owns the pane: a human user or an agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OwnerKind {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwnerKind {
     /// A human principal.
+    #[default]
     Human,
     /// An agent principal.
     Agent,
 }
 
 impl OwnerKind {
-    /// The manifest token.
-    pub(crate) fn as_str(self) -> &'static str {
+    /// Returns the manifest string token for this owner kind.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Human => "human",
             Self::Agent => "agent",
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    /// Parses a manifest string token (`"human"` or `"agent"`).
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "human" => Some(Self::Human),
             "agent" => Some(Self::Agent),
@@ -31,9 +33,10 @@ impl OwnerKind {
 }
 
 /// How the pane is shared with agents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShareMode {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareMode {
     /// Only the owning user.
+    #[default]
     UserOnly,
     /// Others may read.
     ReadOnly,
@@ -44,8 +47,8 @@ pub(crate) enum ShareMode {
 }
 
 impl ShareMode {
-    /// The manifest token.
-    pub(crate) fn as_str(self) -> &'static str {
+    /// Returns the manifest string token for this share mode.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::UserOnly => "user_only",
             Self::ReadOnly => "read_only",
@@ -54,7 +57,9 @@ impl ShareMode {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    /// Parses a manifest string token (`"user_only"`, `"read_only"`, `"agent_shared"`, or
+    /// `"agent_sandboxed"`).
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "user_only" => Some(Self::UserOnly),
             "read_only" => Some(Self::ReadOnly),
@@ -64,8 +69,23 @@ impl ShareMode {
         }
     }
 
+    /// Parses a manifest string token, failing closed to [`Self::UserOnly`] for unknown values.
+    pub fn from_str_lossy(s: &str) -> Self {
+        Self::parse(s).unwrap_or(Self::UserOnly)
+    }
+
+    /// Encodes the share mode as its `UpdateMetadata` wire byte (`1..=4`).
+    pub fn to_wire(self) -> u8 {
+        match self {
+            Self::UserOnly => 1,
+            Self::ReadOnly => 2,
+            Self::AgentShared => 3,
+            Self::AgentSandboxed => 4,
+        }
+    }
+
     /// Decodes the `UpdateMetadata` wire byte (`1..=4`).
-    pub(crate) fn from_wire(b: u8) -> Option<Self> {
+    pub fn from_wire(b: u8) -> Option<Self> {
         match b {
             1 => Some(Self::UserOnly),
             2 => Some(Self::ReadOnly),
@@ -99,8 +119,9 @@ pub(crate) struct Args {
     pub(crate) cmd: Vec<OsString>,
 }
 
-/// A pane id is used in file names: `[A-Za-z0-9._-]`, 1..=64 bytes, not starting with `.`.
-pub(crate) fn valid_pane_id(id: &str) -> bool {
+/// Returns `true` if `id` is a safe pane identifier for file names: `[A-Za-z0-9._-]`,
+/// 1..=64 bytes, not starting with `.`.
+pub fn valid_pane_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && !id.starts_with('.')
@@ -313,10 +334,7 @@ mod tests {
         }
         let mut v = vec!["--version"];
         v.extend_from_slice(BASE);
-        assert!(matches!(
-            Invocation::parse(os(&v)),
-            Ok(Invocation::Version)
-        ));
+        assert!(matches!(Invocation::parse(os(&v)), Ok(Invocation::Version)));
         let mut v = BASE.to_vec();
         v.extend(["--", "--version"]);
         assert_eq!(parse_args(&v).cmd, os(&["--version"]));

@@ -15,7 +15,7 @@ use crate::foreground;
 use crate::hardening::{TOKEN_LEN, peer_uid_ok, token_eq};
 use crate::manifest::Manifest;
 use crate::proto::{
-    self, Client, ClientFrame, HANDSHAKE_LEN, MAGIC, ScreenResult, attention_frame,
+    self, ACCEPT, Client, ClientFrame, HANDSHAKE_LEN, MAGIC, REJECT, ScreenResult, attention_frame,
 };
 use crate::pty::{reap_all, set_winsize, signal_group};
 use crate::vt_guard;
@@ -470,7 +470,7 @@ impl Loop {
         }
         let magic_len = p.buf.len().min(MAGIC.len());
         if p.buf[..magic_len] != MAGIC[..magic_len] {
-            let _ = p.stream.write(&[0x00]);
+            let _ = p.stream.write(&[REJECT]);
             return;
         }
         if p.buf.len() < HANDSHAKE_LEN {
@@ -478,12 +478,12 @@ impl Loop {
             return;
         }
         if !token_eq(&self.h.token, &p.buf[MAGIC.len()..]) {
-            let _ = p.stream.write(&[0x00]);
+            let _ = p.stream.write(&[REJECT]);
             return;
         }
         // Replace any previous client: dropping it closes its socket.
         let mut c = Client::new(p.stream);
-        c.push(0, vec![0x01]);
+        c.push(0, vec![ACCEPT]);
         c.push(proto::T_SNAPSHOT, self.snapshot_frame(false));
         if let Some(s) = self.sb.agent_status() {
             c.push(proto::T_ATTENTION, attention_frame(Some(s)));
@@ -587,7 +587,6 @@ impl Loop {
                 );
                 self.send(frame, proto::T_TERMINAL_STATE);
             }
-            ClientFrame::Unknown(_) => {}
         }
         true
     }

@@ -594,3 +594,260 @@ fn check_foreground_trips_on_password_prompt_and_denylisted_binary() {
     assert!(h.sock.exists());
     let _ = c.s.as_raw_fd();
 }
+fn wait_for_frame(
+    client: &mut toshi_pty_holder::client::Client,
+    timeout: Duration,
+    mut pred: impl FnMut(&toshi_pty_holder::proto::HolderFrame) -> bool,
+) -> toshi_pty_holder::proto::HolderFrame {
+    let deadline = Instant::now() + timeout;
+    must(
+        client
+            .stream()
+            .set_read_timeout(Some(Duration::from_millis(200))),
+        "set read timeout",
+    );
+    loop {
+        match client.recv() {
+            Ok(frame) if pred(&frame) => {
+                must(client.stream().set_read_timeout(None), "clear read timeout");
+                return frame;
+            }
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    panic!("timed out waiting for expected holder frame");
+                }
+            }
+            Err(e) => panic!("unexpected recv error: {e}"),
+        }
+    }
+}
+
+#[test]
+fn unified_client_round_trips_live_holder_and_discovers_lifecycle() {
+    use toshi_pty_holder::client::{self, Client, Dirs, OwnerKind, ShareMode, SpawnSpec};
+    use toshi_pty_holder::proto::HolderFrame;
+
+    let scratch = Scratch::new();
+    let dirs = Dirs::new(scratch.0.join("s"), scratch.0.join("k"));
+    must(dirs.ensure(), "dirs ensure");
+    let pane_id = "p_unified";
+    must(client::write_token(&dirs, pane_id, &TOKEN), "write token");
+
+    let spec = SpawnSpec {
+        pane_id: pane_id.to_owned(),
+        cols: 80,
+        rows: 24,
+        title: "initial".to_owned(),
+        owner_kind: OwnerKind::Agent,
+        owner_principal_id: "agent-test".to_owned(),
+        share_mode: ShareMode::UserOnly,
+        sandboxed: false,
+        command: vec!["/bin/sh".to_owned()],
+        ..SpawnSpec::default()
+    };
+    let ready = must(
+        client::spawn_holder(Path::new(BIN), &dirs, &spec, &TOKEN),
+        "spawn holder",
+    );
+    assert_eq!(ready.sock_path, dirs.sock_path(pane_id));
+    assert_eq!(client::lock_held(&dirs, pane_id).ok(), Some(true));
+
+    let found = client::discover(&dirs);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].manifest.pane_id, pane_id);
+    assert_eq!(found[0].manifest.title, "initial");
+    assert_eq!(found[0].manifest.share_mode, ShareMode::UserOnly);
+    assert_eq!(found[0].token, TOKEN);
+    assert_eq!(found[0].sock_path, ready.sock_path);
+
+    let mut cli = must(Client::connect(&ready.sock_path, &TOKEN), "client connect");
+    let _snap = wait_for_frame(&mut cli, Duration::from_secs(5), |f| {
+        matches!(
+            f,
+            HolderFrame::Snapshot {
+                resync_required: false,
+                ..
+            }
+        )
+    });
+
+    must(
+        cli.update_metadata(ShareMode::AgentShared, "roundtrip"),
+        "update_metadata",
+    );
+    let meta_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let m = must(
+            client::read_manifest(&dirs.state_file(pane_id, "json")),
+            "read manifest",
+        );
+        if m.share_mode == ShareMode::AgentShared && m.title == "roundtrip" {
+            break;
+        }
+        assert!(
+            Instant::now() < meta_deadline,
+            "manifest did not update: {m:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    must(cli.resize(100, 30), "resize");
+    must(
+        cli.send_input(b"echo UNI\"\"FIED; stty size\n"),
+        "send input",
+    );
+    let mut out = Vec::new();
+    let _ = wait_for_frame(&mut cli, Duration::from_secs(5), |f| {
+        if let HolderFrame::OutputDelta { data, .. } = f {
+            out.extend_from_slice(data);
+        }
+        contains(&out, b"UNIFIED") && contains(&out, b"30 100")
+    });
+
+    must(cli.request_snapshot(), "request_snapshot");
+    let snap = wait_for_frame(&mut cli, Duration::from_secs(5), |f| {
+        matches!(
+            f,
+            HolderFrame::Snapshot {
+                cols: 100,
+                rows: 30,
+                ..
+            }
+        )
+    });
+    assert!(matches!(
+        snap,
+        HolderFrame::Snapshot {
+            cols: 100,
+            rows: 30,
+            ..
+        }
+    ));
+
+    must(cli.read_screen(1, 50, false), "read_screen");
+    let screen = wait_for_frame(&mut cli, Duration::from_secs(5), |f| f.req_id() == Some(1));
+    match screen {
+        HolderFrame::ScreenResult(r) => {
+            assert!(r.text.contains("UNIFIED"), "screen text: {}", r.text);
+        }
+        other => panic!("expected ScreenResult, got {other:?}"),
+    }
+
+    must(cli.get_terminal_state(2), "get_terminal_state");
+    let state = wait_for_frame(&mut cli, Duration::from_secs(5), |f| f.req_id() == Some(2));
+    assert!(matches!(
+        state,
+        HolderFrame::TerminalState { req_id: 2, .. }
+    ));
+
+    must(cli.check_foreground(3), "check_foreground");
+    let fg = wait_for_frame(&mut cli, Duration::from_secs(5), |f| f.req_id() == Some(3));
+    assert!(matches!(
+        fg,
+        HolderFrame::ForegroundStatus {
+            req_id: 3,
+            tripped: false,
+            ..
+        }
+    ));
+
+    // Detach and reattach proves the holder persists across client connections.
+    drop(cli);
+    let mut cli2 = must(Client::connect(&ready.sock_path, &TOKEN), "reconnect");
+    let _snap2 = wait_for_frame(&mut cli2, Duration::from_secs(5), |f| {
+        matches!(f, HolderFrame::Snapshot { .. })
+    });
+
+    must(cli2.close(false), "close");
+    let _exited = wait_for_frame(&mut cli2, Duration::from_secs(5), |f| {
+        matches!(f, HolderFrame::Exited { .. })
+    });
+    drop(cli2);
+
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    while client::lock_held(&dirs, pane_id).ok() != Some(false) {
+        assert!(
+            Instant::now() < exit_deadline,
+            "holder lock stayed held after exit"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(client::discover(&dirs).is_empty());
+    assert!(!dirs.state_file(pane_id, "json").exists());
+    assert!(!ready.sock_path.exists());
+}
+
+#[test]
+fn unified_client_malformed_and_oversized_frames_drop_live_connection() {
+    use toshi_pty_holder::client::{self, Client, Dirs, OwnerKind, ShareMode, SpawnSpec};
+    use toshi_pty_holder::proto::{self, HolderFrame};
+
+    let scratch = Scratch::new();
+    let dirs = Dirs::new(scratch.0.join("s"), scratch.0.join("k"));
+    must(dirs.ensure(), "dirs ensure");
+    let pane_id = "p_badframe";
+    let spec = SpawnSpec {
+        pane_id: pane_id.to_owned(),
+        cols: 80,
+        rows: 24,
+        owner_kind: OwnerKind::Human,
+        owner_principal_id: "u1".to_owned(),
+        share_mode: ShareMode::UserOnly,
+        command: vec!["/bin/sh".to_owned()],
+        ..SpawnSpec::default()
+    };
+    let ready = must(
+        client::spawn_holder(Path::new(BIN), &dirs, &spec, &TOKEN),
+        "spawn holder",
+    );
+
+    // Oversized frame header causes the holder to drop the client connection.
+    let mut cli = must(Client::connect(&ready.sock_path, &TOKEN), "connect 1");
+    let _ = wait_for_frame(&mut cli, Duration::from_secs(5), |f| {
+        matches!(f, HolderFrame::Snapshot { .. })
+    });
+    let mut header = ((proto::MAX_INBOUND_FRAME + 1) as u32)
+        .to_be_bytes()
+        .to_vec();
+    header.push(proto::T_INPUT);
+    must(
+        cli.stream_mut().write_all(&header),
+        "write oversized header",
+    );
+    must(
+        cli.stream().set_read_timeout(Some(Duration::from_secs(5))),
+        "set timeout",
+    );
+    assert!(cli.recv().is_err(), "oversized frame must drop connection");
+
+    // Zero-dimension Resize is rejected and drops the connection.
+    let mut cli2 = must(Client::connect(&ready.sock_path, &TOKEN), "connect 2");
+    let _ = wait_for_frame(&mut cli2, Duration::from_secs(5), |f| {
+        matches!(f, HolderFrame::Snapshot { .. })
+    });
+    let mut bad_resize = 4u32.to_be_bytes().to_vec();
+    bad_resize.push(proto::T_RESIZE);
+    bad_resize.extend_from_slice(&[0, 0, 0, 24]);
+    must(cli2.stream_mut().write_all(&bad_resize), "write bad resize");
+    must(
+        cli2.stream().set_read_timeout(Some(Duration::from_secs(5))),
+        "set timeout",
+    );
+    assert!(cli2.recv().is_err(), "zero resize must drop connection");
+
+    // Holder remains healthy after dropping malformed clients.
+    let mut cli3 = must(Client::connect(&ready.sock_path, &TOKEN), "connect 3");
+    let _ = wait_for_frame(&mut cli3, Duration::from_secs(5), |f| {
+        matches!(f, HolderFrame::Snapshot { .. })
+    });
+    must(cli3.close(true), "close");
+    let _ = wait_for_frame(&mut cli3, Duration::from_secs(5), |f| {
+        matches!(f, HolderFrame::Exited { .. })
+    });
+}
