@@ -371,7 +371,7 @@ fn version_flags_print_version_and_exit_zero() {
         assert!(out.status.success(), "{flag}: status {}", out.status);
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            "toshi-pty-holder 0.1.1\n",
+            concat!("toshi-pty-holder ", env!("CARGO_PKG_VERSION"), "\n"),
             "{flag}"
         );
     }
