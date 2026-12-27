@@ -16,6 +16,13 @@ loop, persisting pane state and scrollback across parent daemon restarts.
   supported, authenticates clients with a 32-byte token passed over
   `--token-fd`, enforces private directory and socket permissions, and strips
   dangerous environment variables when launched in `--sandboxed` mode.
+- **Unified `TPTH` codec (`proto`)**: shared frame tags, magic/token/size
+  constants, `ClientFrame`/`HolderFrame` encoding and decoding, and handshake
+  helpers used by both the daemon and clients.
+- **Client, spawn, and discovery (`client`)**: parameterized directory
+  resolution, binary lookup, manifest/lock inspection, child spawning with
+  pipe-delivered tokens and environments, and a synchronous `Client` over Unix
+  domain sockets.
 - **Library + thin binary**: install directly as `toshi-pty-holder` or embed
   via a 3-line wrapper calling `toshi_pty_holder::run()`.
 

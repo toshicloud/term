@@ -9,11 +9,12 @@
 #![allow(clippy::print_stderr)]
 
 mod args;
+pub mod client;
 mod event_loop;
 mod foreground;
 mod hardening;
 mod manifest;
-mod proto;
+pub mod proto;
 mod pty;
 mod vt_guard;
 
@@ -30,9 +31,9 @@ use crate::hardening::TOKEN_LEN;
 use crate::manifest::{Manifest, json_str};
 
 /// Largest child-environment block accepted after the token on `--token-fd`.
-const MAX_ENV_BLOCK: usize = 64 * 1024;
+pub(crate) const MAX_ENV_BLOCK: usize = 64 * 1024;
 /// Most entries the child-environment block may carry.
-const MAX_ENV_ENTRIES: u32 = 256;
+pub(crate) const MAX_ENV_ENTRIES: u32 = 256;
 
 /// Variables set only in the PTY child's environment.
 type ChildEnv = Vec<(OsString, OsString)>;

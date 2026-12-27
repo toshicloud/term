@@ -6,10 +6,10 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
-/// Length of the bearer token.
-pub(crate) const TOKEN_LEN: usize = 32;
+pub(crate) use crate::proto::{TOKEN_LEN, token_eq};
+
 /// Longest accepted socket path in bytes (portable `sun_path` bound).
-pub(crate) const MAX_SOCK_PATH: usize = 55;
+pub const MAX_SOCK_PATH: usize = 55;
 
 /// Makes the holder non-dumpable, disables core dumps, becomes a child subreaper, and limits
 /// glibc malloc arenas.
@@ -47,18 +47,6 @@ pub(crate) fn read_token(fd: i32) -> Result<[u8; TOKEN_LEN], String> {
     f.read_exact(&mut token)
         .map_err(|e| format!("--token-fd {fd}: reading 32 bytes: {e}"))?;
     Ok(token)
-}
-
-/// Constant-time token comparison.
-pub(crate) fn token_eq(a: &[u8; TOKEN_LEN], b: &[u8]) -> bool {
-    if b.len() != TOKEN_LEN {
-        return false;
-    }
-    let mut diff = 0u8;
-    for i in 0..TOKEN_LEN {
-        diff |= a[i] ^ b[i];
-    }
-    std::hint::black_box(diff) == 0
 }
 
 /// Whether the peer of the connected Unix socket `fd` runs as our effective uid (fail closed).
