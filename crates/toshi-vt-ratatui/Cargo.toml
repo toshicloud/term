@@ -1,0 +1,23 @@
+[package]
+name = "toshi-vt-ratatui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "ratatui-core embedded terminal widget backed by toshi-vt with incremental dirty-row diffing and paste/key encoding"
+readme = "README.md"
+keywords = ["terminal", "vt100", "ratatui", "crossterm", "widget"]
+categories = ["command-line-interface", "rendering"]
+include = ["src/**", "tests/**", "Cargo.toml", "README.md", "LICENSE-*"]
+
+[dependencies]
+crossterm.workspace = true
+ratatui-core.workspace = true
+toshi-text-sanitize = { path = "../toshi-text-sanitize", version = "0.1.0" }
+toshi-vt = { path = "../toshi-vt", version = "0.1.0" }
+unicode-width.workspace = true
+
+[lints]
+workspace = true
