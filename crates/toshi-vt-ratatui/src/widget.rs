@@ -1,9 +1,10 @@
 //! `ratatui-core` widget rendering, palette customization, cursor placement, and `crossterm` key
 //! encoding over a [`VtEngine`].
 
+use std::borrow::Cow;
 use std::fmt;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui_core::buffer::{Buffer, Cell, CellDiffOption};
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Modifier, Style};
@@ -176,7 +177,7 @@ pub fn render_snapshot_into(
     SnapshotWidget::new(snapshot)
         .palette(palette)
         .render(area, buf);
-    cursor_position_in_area(clipped, snapshot)
+    clipped_cursor_position(area, clipped, snapshot)
 }
 
 /// Computes the buffer cursor coordinate `(x, y)` for `snapshot` inside `area`, returning `None`
@@ -189,10 +190,23 @@ pub fn cursor_position_in_area(area: Rect, snapshot: &VtViewportSnapshot) -> Opt
     let draw_rows = area.height.min(snapshot.rows);
     let draw_cols = area.width.min(snapshot.cols);
     if cursor.row < draw_rows && cursor.col < draw_cols {
-        Some((area.x + cursor.col, area.y + cursor.row))
+        Some((
+            area.x.checked_add(cursor.col)?,
+            area.y.checked_add(cursor.row)?,
+        ))
     } else {
         None
     }
+}
+
+fn clipped_cursor_position(
+    area: Rect,
+    clipped: Rect,
+    snapshot: &VtViewportSnapshot,
+) -> Option<(u16, u16)> {
+    cursor_position_in_area(area, snapshot).filter(|&(cx, cy)| {
+        cx >= clipped.x && cx < clipped.right() && cy >= clipped.y && cy < clipped.bottom()
+    })
 }
 
 /// A viewport snapshot drawn as a `ratatui_core::widgets::Widget`: sanitized cells, full-RGB
@@ -232,21 +246,31 @@ impl<'a> SnapshotWidget<'a> {
 impl Widget for SnapshotWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let clipped = area.intersection(buf.area);
+        if clipped.is_empty() {
+            return;
+        }
         let snap = self.snapshot;
-        let draw_rows = clipped.height.min(snap.rows);
-        let draw_cols = clipped.width.min(snap.cols);
+        let row_off = clipped.y.saturating_sub(area.y);
+        let col_off = clipped.x.saturating_sub(area.x);
+        let draw_rows = clipped.height.min(snap.rows.saturating_sub(row_off));
+        let draw_cols = clipped.width.min(snap.cols.saturating_sub(col_off));
 
         for row in 0..draw_rows {
             let y = clipped.y + row;
+            let snap_row = row + row_off;
             let mut col = 0u16;
             while col < draw_cols {
                 let x = clipped.x + col;
-                let Some(vt_cell) = snap.cell(row, col) else {
+                let snap_col = col + col_off;
+                let Some(vt_cell) = snap.cell(snap_row, snap_col) else {
                     buf[(x, y)].reset();
                     col += 1;
                     continue;
                 };
                 if vt_cell.attrs.is_wide_continuation() {
+                    if col == 0 {
+                        buf[(x, y)].reset();
+                    }
                     col += 1;
                     continue;
                 }
@@ -261,7 +285,7 @@ impl Widget for SnapshotWidget<'_> {
                 } else {
                     vt_cell.symbol.as_str()
                 };
-                let clean = sanitize_terminal_text(raw);
+                let clean = sanitize_cell_symbol(raw);
                 let sym = if clean.is_empty() {
                     " "
                 } else {
@@ -286,12 +310,48 @@ impl Widget for SnapshotWidget<'_> {
         }
 
         if let Some(cursor_style) = self.palette.cursor_style
-            && let Some((cx, cy)) = cursor_position_in_area(clipped, snap)
+            && let Some((cx, cy)) = clipped_cursor_position(area, clipped, snap)
         {
             let cell = &mut buf[(cx, cy)];
             cell.set_style(cell.style().patch(cursor_style));
         }
     }
+}
+
+/// Sanitizes a single cell symbol while keeping ZWJ (`U+200D`) and presentation variation
+/// selectors (`U+FE0E`, `U+FE0F`) when preceded by already-kept visible text, so multi-codepoint
+/// emoji sequences keep their terminal cell width and alignment.
+///
+/// Falls back directly to [`sanitize_terminal_text`] whenever `raw` contains `ESC` or any C1
+/// control (`U+0080..=U+009F`) so escape sequences can never be split across a joiner.
+fn sanitize_cell_symbol(raw: &str) -> Cow<'_, str> {
+    if raw
+        .chars()
+        .any(|c| c == '\x1b' || ('\u{0080}'..='\u{009F}').contains(&c))
+        || !raw.contains(['\u{200D}', '\u{FE0E}', '\u{FE0F}'])
+    {
+        return sanitize_terminal_text(raw);
+    }
+
+    let mut out = String::with_capacity(raw.len());
+    let mut start = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        if matches!(ch, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') {
+            if idx > start {
+                let seg = sanitize_terminal_text(&raw[start..idx]);
+                out.push_str(seg.as_ref());
+            }
+            if !out.is_empty() {
+                out.push(ch);
+            }
+            start = idx + ch.len_utf8();
+        }
+    }
+    if start < raw.len() {
+        let seg = sanitize_terminal_text(&raw[start..]);
+        out.push_str(seg.as_ref());
+    }
+    Cow::Owned(out)
 }
 
 #[inline]
@@ -358,8 +418,11 @@ pub fn map_vt_color(color: VtColor) -> Color {
 }
 
 /// Encodes a `crossterm::event::KeyEvent` into raw VT100/xterm bytes suitable for writing to a PTY.
-/// Returns `None` for non-transmittable modifier-only or unknown keys.
+/// Returns `None` for key-release events, non-transmittable modifier-only keys, or unknown keys.
 pub fn encode_key_event(event: KeyEvent) -> Option<Vec<u8>> {
+    if event.kind == KeyEventKind::Release {
+        return None;
+    }
     let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
     let alt = event.modifiers.contains(KeyModifiers::ALT);
     match event.code {
@@ -754,6 +817,124 @@ mod tests {
         assert!(
             !row0.contains("]52;"),
             "OSC 52 must not leak as visible text: {row0:?}"
+        );
+    }
+
+    #[test]
+    fn renders_zwj_and_vs16_emoji_preserving_cell_width_and_alignment() {
+        let mut pane = TerminalPaneState::new(1, 12, 10);
+        pane.process("👩‍💻X".as_bytes());
+        let area = Rect::new(0, 0, 12, 1);
+        let mut buf = Buffer::empty(area);
+        pane.render_into(&mut buf, area);
+        assert_eq!(buf[(0, 0)].symbol(), "👩‍💻");
+        assert!(matches!(buf[(1, 0)].diff_option, CellDiffOption::Skip));
+        assert_eq!(buf[(2, 0)].symbol(), "X");
+        assert_eq!(row_text(&buf, 0), "👩‍💻X");
+
+        let mut pane_vs = TerminalPaneState::new(1, 8, 10);
+        pane_vs.process("❤\u{FE0F}A".as_bytes());
+        let vs_area = Rect::new(0, 0, 8, 1);
+        let mut vs_buf = Buffer::empty(vs_area);
+        pane_vs.render_into(&mut vs_buf, vs_area);
+        let vs_row = row_text(&vs_buf, 0);
+        assert!(
+            vs_row.contains("❤\u{FE0F}"),
+            "VS16 must be preserved: {vs_row:?}"
+        );
+        assert!(vs_row.contains('A'), "trailing char missing: {vs_row:?}");
+    }
+
+    #[test]
+    fn sanitize_cell_symbol_strips_leading_joiners_and_falls_back_on_escapes() {
+        assert_eq!(sanitize_cell_symbol("\u{200D}A").as_ref(), "A");
+        assert_eq!(sanitize_cell_symbol("\u{FE0F}\u{200D}").as_ref(), "");
+        assert_eq!(sanitize_cell_symbol("\u{202E}\u{200D}A").as_ref(), "A");
+        assert_eq!(
+            sanitize_cell_symbol("a\u{200B}\u{200D}b").as_ref(),
+            "a\u{200D}b"
+        );
+        assert_eq!(sanitize_cell_symbol("\x1b[31m👩‍💻\x1b[0m").as_ref(), "👩💻");
+        assert_eq!(sanitize_cell_symbol("\u{009B}201~👩‍💻").as_ref(), "👩💻");
+        assert_eq!(
+            sanitize_cell_symbol("👩\u{200D}💻").as_ref(),
+            "👩\u{200D}💻"
+        );
+        assert_eq!(sanitize_cell_symbol("❤\u{FE0F}").as_ref(), "❤\u{FE0F}");
+        assert_eq!(sanitize_cell_symbol("☺\u{FE0E}").as_ref(), "☺\u{FE0E}");
+    }
+
+    #[test]
+    fn encode_key_event_handles_press_repeat_and_ignores_release() {
+        for (code, expected) in [
+            (KeyCode::Char('a'), b"a".to_vec()),
+            (KeyCode::Enter, vec![b'\r']),
+            (KeyCode::Up, b"\x1b[A".to_vec()),
+        ] {
+            let press = KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press);
+            let repeat = KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+            let release = KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Release);
+            assert_eq!(encode_key_event(press), Some(expected.clone()));
+            assert_eq!(encode_key_event(repeat), Some(expected));
+            assert_eq!(encode_key_event(release), None);
+        }
+    }
+
+    #[test]
+    fn left_top_clipping_crops_snapshot_resets_clipped_wide_cont_and_cursor() {
+        let mut pane = TerminalPaneState::new(3, 8, 10);
+        // Row 0: clipped off the top.
+        // Row 1: "a🚀bcde" -> col 0='a', col 1='🚀'(wide), col 2=cont, col 3='b', col 4='c', col 5='d', col 6='e'.
+        // Row 2: "01234567" -> cursor lands at (row=2, col=4) => buffer (4, 2).
+        pane.process("TOP_ROW_\r\na🚀bcde\r\n01234567\x1b[3;5H".as_bytes());
+
+        let area = Rect::new(0, 0, 8, 3);
+        let buf_area = Rect::new(2, 1, 6, 2);
+        let mut buf = Buffer::empty(buf_area);
+        // Seed stale content at the clipped wide continuation position (x=2, y=1).
+        buf[(2, 1)].set_symbol("Z");
+        buf[(2, 1)].set_fg(Color::Red);
+
+        let palette = TerminalPalette::default()
+            .with_cursor_style(Style::new().add_modifier(Modifier::REVERSED));
+        let cursor = pane.render_with_palette(&mut buf, area, palette);
+
+        // Col 2 on row 1 is the clipped continuation half of '🚀' -> reset cleanly to space.
+        assert_eq!(buf[(2, 1)].symbol(), " ");
+        assert_eq!(buf[(2, 1)].fg, Color::Reset);
+        assert!(!matches!(buf[(2, 1)].diff_option, CellDiffOption::Skip));
+        assert_eq!(buf[(3, 1)].symbol(), "b");
+        assert_eq!(buf[(4, 1)].symbol(), "c");
+        assert_eq!(buf[(5, 1)].symbol(), "d");
+        assert_eq!(buf[(6, 1)].symbol(), "e");
+
+        // Row 2 cropped at col_off=2 starts at '2'.
+        let row2: String = (2..8).map(|x| buf[(x, 2)].symbol()).collect();
+        assert_eq!(row2, "234567");
+
+        // Cursor at snapshot (row=2, col=4) maps to buffer (4, 2) and is styled.
+        assert_eq!(cursor, Some((4, 2)));
+        assert!(buf[(4, 2)].modifier.contains(Modifier::REVERSED));
+
+        // Cursor outside the left/top clip returns None.
+        let mut snap = pane.engine().snapshot_viewport();
+        snap.cursor = VtCursor {
+            row: 0,
+            col: 4,
+            visible: true,
+        };
+        assert_eq!(
+            render_snapshot_into(&mut buf, area, &snap, TerminalPalette::default()),
+            None
+        );
+        snap.cursor = VtCursor {
+            row: 1,
+            col: 1,
+            visible: true,
+        };
+        assert_eq!(
+            render_snapshot_into(&mut buf, area, &snap, TerminalPalette::default()),
+            None
         );
     }
 }

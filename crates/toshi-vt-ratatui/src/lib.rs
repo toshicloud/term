@@ -14,7 +14,7 @@
 
 pub mod toshi_vt_engine;
 pub mod vt_engine;
-mod widget;
+pub mod widget;
 
 pub use toshi_vt_engine::{DefaultVtEngine, ToshiVtEngine};
 pub use vt_engine::{

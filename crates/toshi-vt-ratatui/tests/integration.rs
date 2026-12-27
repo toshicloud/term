@@ -489,3 +489,11 @@ fn snapshot_viewport_dirty_rows_and_full_parity() {
     assert_eq!(s_resize.dirty, VtDirtyRows::All);
     assert_eq!(engine.snapshot_viewport().dirty, VtDirtyRows::None);
 }
+
+#[test]
+fn widget_module_is_publicly_accessible() {
+    let engine = ToshiVtEngine::new(4, 2, 10);
+    let snap = engine.snapshot_viewport();
+    let widget = toshi_vt_ratatui::widget::SnapshotWidget::new(&snap);
+    assert_eq!((widget.snapshot().cols, widget.snapshot().rows), (4, 2));
+}
