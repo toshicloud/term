@@ -1,0 +1,69 @@
+{
+  "name": "@toshicloud/xterm-host",
+  "version": "0.1.0",
+  "description": "Browser xterm.js host with WebGL2 fallback, reply tagging, paste sanitization and credited output, plus an optional Solid hook",
+  "license": "Apache-2.0 OR MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/toshicloud/term.git",
+    "directory": "ts/xterm-host"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./solid": {
+      "types": "./dist/solid/index.d.ts",
+      "import": "./dist/solid/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:dist": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && npm run build && node -e \"const {execFileSync}=require('node:child_process'); const out=execFileSync('git',['status','--porcelain','--','dist'],{encoding:'utf8'}).trim(); if(out){console.error(out);process.exit(1)}\""
+  },
+  "devDependencies": {
+    "@solidjs/web": "2.0.4",
+    "@toshicloud/text-sanitize": "0.1.0",
+    "@types/node": "24.19.2",
+    "@xterm/addon-fit": "0.12.0-beta.336",
+    "@xterm/addon-webgl": "0.20.0-beta.333",
+    "@xterm/xterm": "6.1.0-beta.340",
+    "happy-dom": "21.0.4",
+    "solid-js": "2.0.4",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "@solidjs/web": ">=2.0.0",
+    "@toshicloud/text-sanitize": "^0.1.0",
+    "@xterm/addon-fit": "^0.11.0 || ^0.12.0-beta.0",
+    "@xterm/addon-webgl": "^0.19.0 || ^0.20.0-beta.0",
+    "@xterm/xterm": "^6.0.0 || ^6.1.0-beta.0",
+    "solid-js": ">=2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@solidjs/web": {
+      "optional": true
+    },
+    "@xterm/addon-webgl": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  }
+}
