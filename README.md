@@ -21,6 +21,10 @@ Pure-Rust terminal stack for Toshi Workspace and general Rust consumers:
   `toshi-text-sanitize`, with 24-byte inline `CellGlyph`, incremental dirty-row
   viewport diffing, `SnapshotWidget`, paste sanitization, and `crossterm` key
   encoding (keeping core `toshi-vt` free of `ratatui` and `crossterm`).
+- **[`@toshicloud/xterm-host`](ts/xterm-host/README.md)**: TypeScript browser
+  host for xterm.js with WebGL2 fallback, terminal-reply tagging, paste
+  sanitization, and credited output backpressure, plus an optional Solid 2.0
+  hook.
 
 `toshi-vt` parses VT/ANSI input into a cell grid with scrollback history,
 reflows soft-wrapped rows, and renders plain text, VT streams, or HTML. It is

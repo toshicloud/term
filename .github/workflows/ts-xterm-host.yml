@@ -1,0 +1,64 @@
+name: TS xterm-host
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ts-xterm-host:
+    name: ts xterm-host
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ts/xterm-host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ts/xterm-host/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Verify committed dist
+        run: npm run check:dist
+      - name: Node 24 ESM import smoke test
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import {
+              classifyTerminalInput,
+              createCreditedOutput,
+              DECRQM_REPLIES,
+              mountXtermHost,
+              sanitizeTerminalPaste,
+            } from "@toshicloud/xterm-host";
+            import { useXtermHost } from "@toshicloud/xterm-host/solid";
+
+            assert.equal(classifyTerminalInput("\u001b[?1;2c"), "AUTOMATIC_INPUT");
+            assert.equal(classifyTerminalInput("ls\r"), "HUMAN_INTERACTIVE");
+            assert.ok(DECRQM_REPLIES.test("\u001b[?2026;2$y"));
+            assert.equal(sanitizeTerminalPaste("a\u001b[201~\r\nb"), "a\nb");
+            assert.equal(typeof mountXtermHost, "function");
+            assert.equal(typeof useXtermHost, "function");
+            const written = [];
+            const output = createCreditedOutput({
+              highWaterBytes: 4,
+              maxCharsPerFrame: 2,
+              write: (chunk) => written.push(chunk),
+            });
+            output.enqueue("abcd");
+            assert.equal(output.isBackpressured(), true);
+            output.flushNow();
+            assert.deepEqual(written, ["abcd"]);
+          '
