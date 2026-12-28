@@ -19,13 +19,14 @@ export const DECRQM_REPLIES = new RegExp(`^(?:${DECRQM_REPLY_SOURCE})+$`);
 
 // One automated terminal reply: DEC private / DA2 / DA3 CSI reports, CPR, DSR status, DECRQM, OSC 10/11/12/4
 // colour replies, and XTVERSION / DECRQSS DCS replies. Every alternative starts at ESC and has a bounded
-// terminator, so the `^(?:…)+$` anchor below stays linear.
+// terminator, and no two match the same text, so the `^(?:…)+$` anchor below stays linear. The first one
+// already covers the `?` forms of CPR and DSR.
 const AUTOMATED_REPLY_SOURCE = [
   "\\x1b\\[\\?[\\d;]*[a-zA-Z]",
   "\\x1b\\[>[\\d;]*[a-zA-Z]",
   "\\x1b\\[=[\\d;]*[a-zA-Z]",
-  "\\x1b\\[\\??\\d+;\\d+R",
-  "\\x1b\\[\\??\\d+n",
+  "\\x1b\\[\\d+;\\d+R",
+  "\\x1b\\[\\d+n",
   DECRQM_REPLY_SOURCE,
   "\\x1b\\](?:10|11|12|4);[^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)",
   "\\x1bP(?:>\\||[01]\\$r)[^\\x1b]*\\x1b\\\\",

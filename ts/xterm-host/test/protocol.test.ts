@@ -37,6 +37,19 @@ describe("classifyTerminalInput (AUTOMATIC_INPUT tagging)", () => {
     expect(classifyTerminalInput("\u001b[1;2R", { fromKeyboard: true })).toBe("HUMAN_INTERACTIVE");
   });
 
+  it("rejects a long run of private-mode replies with a stray tail without backtracking", () => {
+    for (const reply of ["\u001b[?0n", "\u001b[?1;2R"]) {
+      const input = reply.repeat(40) + "x";
+      const start = performance.now();
+      expect(classifyTerminalInput(input), JSON.stringify(reply)).toBe("HUMAN_INTERACTIVE");
+      expect(performance.now() - start, JSON.stringify(reply)).toBeLessThan(50);
+    }
+    for (const reply of ["\u001b[?0n", "\u001b[?1;2R", "\u001b[0n", "\u001b[1;2R"]) {
+      expect(classifyTerminalInput(reply), JSON.stringify(reply)).toBe("AUTOMATIC_INPUT");
+      expect(classifyTerminalInput(reply.repeat(40)), JSON.stringify(reply)).toBe("AUTOMATIC_INPUT");
+    }
+  });
+
   it("keeps keystrokes, pastes and replies mixed with typing HUMAN_INTERACTIVE", () => {
     for (const input of ["", "ls -la\r", "\u001b[A", "\u0003", "\u001b[200~echo hi\u001b[201~", "a\u001b[?1;2c", "\u001b]0;title\u0007", "x\u001b[?2026;2$y"]) {
       expect(classifyTerminalInput(input), JSON.stringify(input)).toBe("HUMAN_INTERACTIVE");

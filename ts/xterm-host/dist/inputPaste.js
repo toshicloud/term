@@ -1,9 +1,10 @@
 import { sanitizeTerminalPaste } from "./protocol.js";
 /**
  * Inserts the sanitized clipboard text of `event` at the caret of the single-line `el` and
- * returns the new value. Sanitized newlines become spaces, so a paste never submits anything.
+ * returns the new value, cancelling the browser's own insertion of the raw text. Sanitized newlines become spaces, so a paste never submits anything.
  */
 export function pasteSanitizedIntoInput(event, el) {
+    event.preventDefault();
     const safe = sanitizeTerminalPaste(event.clipboardData?.getData("text/plain") ?? "").replace(/\n/g, " ");
     const start = el.selectionStart ?? el.value.length;
     const end = el.selectionEnd ?? start;

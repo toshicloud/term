@@ -13,7 +13,9 @@ describe("pasteSanitizedIntoInput", () => {
     const input = document.createElement("input");
     input.value = "run OLD now";
     input.setSelectionRange(4, 7);
-    expect(pasteSanitizedIntoInput(pasteEvent("echo hi\u001b[201~\r\nnext"), input)).toBe("run echo hi next now");
+    const event = pasteEvent("echo hi\u001b[201~\r\nnext");
+    expect(pasteSanitizedIntoInput(event, input)).toBe("run echo hi next now");
+    expect(event.defaultPrevented).toBe(true);
     expect(input.value).toBe("run echo hi next now");
     expect([input.selectionStart, input.selectionEnd]).toEqual([16, 16]);
   });
